@@ -1,0 +1,18 @@
+{
+  "colab-supervisor-notifications": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node hooks/colab-hook.mjs",
+        "timeout": 5
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node hooks/colab-hook.mjs",
+        "timeout": 5
+      }
+    ]
+  }
+}

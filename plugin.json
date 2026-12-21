@@ -1,0 +1,15 @@
+{
+  "name": "colab-supervisor",
+  "displayName": "Colab Supervisor",
+  "version": "1.0.0",
+  "description": "Google Colab GPU/TPU sidebar plugin for Google Antigravity: allocate flagship GPUs with automatic fallback, monitor & debug training without losing your runtime, auto-mount Google Drive, and track Compute Units.",
+  "author": "fengx1a0",
+  "homepage": "https://github.com/fengx1a0/Colab-Supervisor",
+  "repository": "https://github.com/fengx1a0/Colab-Supervisor",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "查看我当前的 Colab 算力余额、活跃实例和即将过期的额度",
+    "调用 Colab 训练当前项目脚本，抢不到旗舰卡就按默认顺序回退，跑完把权重拉回本地并释放实例",
+    "检查所有账号下是否有闲置未关的 Colab 实例，释放并确认消耗归零"
+  ]
+}

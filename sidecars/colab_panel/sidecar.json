@@ -1,0 +1,23 @@
+{
+  "command": "node",
+  "args": [
+    "main.mjs"
+  ],
+  "restart_policy": "always",
+  "display_name": "Colab Supervisor",
+  "description": "Google Colab 算力与训练侧边栏插件 — 旗舰 GPU 并发抢占与自动回退、训练监控与失败保卡调试、远程终端、Google Drive 自动挂载与算力余额管理。",
+  "has_web_ui": true,
+  "agent_permissions": {
+    "allows_user_interactions": false
+  },
+  "ui_config": {
+    "display_name": "Colab Supervisor",
+    "views": [
+      {
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "title": "Colab Supervisor"
+      }
+    ]
+  }
+}

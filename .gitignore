@@ -1,0 +1,44 @@
+# OS & Editor
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+Thumbs.db
+Desktop.ini
+*.swp
+*.swo
+*~
+.idea/
+.vscode/
+
+# Node, Temp & Notebook Outputs
+node_modules/
+npm-debug.log*
+*.log
+*.lock
+*.tmp
+*.tmp-*
+*-output.ipynb
+*_output.ipynb
+plots/
+coverage/
+tests/
+.tmp/
+tmp/
+
+# Local Runtime State & Credentials (never commit)
+.env
+.env.*
+plugin_data/
+accounts.json
+cli-import-attempted.json
+cli-import-skipped.json
+cu-prices.json
+daemon-endpoint.json
+daemon-state.json
+eta-calibration.json
+settings.json
+stop-idle-reminder.json
+vault-secrets.json
+*client_secret*.json
+*oauth*token*.json

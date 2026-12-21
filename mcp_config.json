@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "colab": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/lib/mcp-server.mjs",
+        "--data-dir",
+        "${PLUGIN_DATA}"
+      ],
+      "env": {
+        "COLAB_SUPERVISOR_DATA_DIR": "${PLUGIN_DATA}"
+      }
+    }
+  }
+}
