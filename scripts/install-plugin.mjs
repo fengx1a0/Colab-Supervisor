@@ -18,8 +18,8 @@ const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 
 function collectFiles() {
   const files = [...baseFiles];
-  if (fs.existsSync(path.join(source, 'docs', 'README.zh-CN.md'))) {
-    files.push(path.join('docs', 'README.zh-CN.md'));
+  for (const optional of ['CHANGELOG.md', path.join('docs', 'README.zh-CN.md'), path.join('docs', 'CHANGELOG.zh-CN.md')]) {
+    if (fs.existsSync(path.join(source, optional))) files.push(optional);
   }
   for (const [dir, extension] of [
     ['lib', /\.mjs$/],

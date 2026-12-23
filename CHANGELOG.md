@@ -1,0 +1,71 @@
+# Changelog
+
+**English** · [简体中文](./docs/CHANGELOG.zh-CN.md)
+
+All notable changes to **Colab Supervisor** are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+---
+
+## [1.1.3] - 2026-12-24
+
+### Fixed
+- **Cold-Boot Hardware Probe Resilience**: Preserved newly assigned GPUs when cold-boot IPython kernel initialization exceeds the initial `nvidia-smi` probe window (`vramTotalMb === 0` is no longer misclassified as `INSUFFICIENT_VRAM`), expanded initial hardware probe timeout to `45s`, hardened `nvidia-smi` CSV parsing against `[N/A]` / decimal fields, and scheduled automatic background telemetry backfill 6 seconds after attach.
+- **Strict No-Early-Stop Queue Enforcement**: Prohibited premature queue termination on `5xx` errors, transient network/proxy drops, undersized VRAM draws, or single-tier transient `400` responses — allocation queues now run strictly for their configured duration unless won, manually stopped, or confirmed at Google Colab's per-account concurrent VM cap (`HTTP 412`) / revoked OAuth credentials (`401/403`).
+- **Paused Redundant Sibling Probes During VM Attach**: Suspended new sibling probe launches on an account while an assigned runtime on that account is actively booting (`status === 'starting'`), preventing redundant `412` probe spam during kernel startup.
+
+---
+
+## [1.1.2] - 2026-12-24
+
+### Changed
+- **Non-Wrapping Allocation Status Header**: Split the live allocation card header into a fixed single-line title + action bar and a secondary metadata row so `Retry` / `Dismiss` / `Stop` controls never wrap onto a second line in narrow (`400px`) sidebars.
+
+### Fixed
+- **Per-Tier Physical VRAM Floor Clamping**: Clamped global `minVramGb` settings to each accelerator's physical VRAM ceiling (`L4 → 20 GB`, `T4 → 14 GB`, `A100 40G → 35 GB`, `H100 → 70 GB`) across primary, fallback, and direct single-shot allocations so saved high-VRAM thresholds (e.g., `70 GB` from `G4` / `A100 80G`) no longer reject newly acquired lower-VRAM GPUs while preserving `A100 80G >= 70 GB` downgrade protection.
+- **Multi-Worker Sibling `HTTP 412` Race Condition**: Prevented sibling concurrent probes on the same account from falsely aborting with `TOO_MANY_ASSIGNMENTS` while another worker lane is actively initializing and probing a newly assigned runtime.
+
+---
+
+## [1.1.1] - 2026-12-24
+
+### Fixed
+- **Cross-Conversation Global Notice Dismissal**: Persisted `×` dismissal of finished allocation status cards via `sniper/dismiss` and shared `ui-dismissed.json` state (plus unread inbox and hook filtering), ensuring dismissed notices disappear across all open and future Antigravity conversations instead of reappearing per tab.
+- **CPU Total-Concurrency `HTTP 412` Copy & Alert Spacing**: Tailored `HTTP 412` guidance when a `CPU` request itself hits Google Colab's per-account total VM cap, and fixed spacing in inactive-account burn alerts.
+
+---
+
+## [1.1.0] - 2026-12-24
+
+### Added
+- **Live Runtime Workflows & Run History Selector**: Redesigned the **Training** tab around per-instance workflow cards with a two-tier hardware telemetry header, full-width `Run k/N · History` dropdown to switch across multiple runs on the same VM, adaptive progress/metrics grid, interactive Loss / Val Loss curve, and compact 2-line archived session bars.
+- **Structured `train.log` Viewer**: Added automatic ANSI escape stripping, `\r` progress-bar deduplication, collapsible `pip` install noise blocks, `Compact / Issues / Full` filtering, and one-click Python Traceback navigation.
+- **Interactive Hardware Spec Inspector**: Added a dedicated drawer for all 9 Colab compute tiers (`H100`, `A100 80G`, `G4 96G Blackwell`, `A100 40G`, `v6e-1`, `L4`, `T4`, `v5e-1`, `CPU`) featuring a 9-card quick switcher, 2×2 hardware spec matrix, 4-dimension capability & CU efficiency bars, and live CU runway estimates.
+- **Cloud Unmanaged Runtime Discovery & One-Click Adoption**: Automatically syncs cloud assignments on account switch and baseline probing, rendering web/Notebook-opened VMs as unmanaged cloud cards with one-click **Adopt** (with automatic GPU model reconciliation) or **Stop**.
+- **Concurrent GPU + CPU / Multi-VM Support**: Normalized Google Colab's `NONE` / `DEFAULT` CPU accelerator tokens end to end (`0.07 CU/hr`, dedicated `RAM + CPU` gauges), defaulted `CPU` allocation to direct single-shot creation (`Create once · no retry`), capped `CPU` sniper lanes to 1 worker, and protected active/Notebook VMs from baseline cleanup during GPU racing.
+
+### Changed
+- **Quiet Notification Deduplication**: Removed per-probe `sniper_tier_limit` popup noise, suppressed background desktop notifications while the sidebar panel is visible, added 60-second per-session desktop notification cooldowns, and capped in-panel toasts.
+- **Narrow-Sidebar (`400px–512px`) Responsive Polish**: Eliminated text clipping and badge wrapping across all tabs and drawers in both English and Simplified Chinese.
+
+### Fixed
+- **Independent TPU & Per-Card Queue Toggling**: Fixed coupled `v6e-1` / `v5e-1` selection in the allocation queue so every GPU, TPU, and CPU card toggles independently with `exactSpecs` preservation across the Allocate drawer, Settings, and Job submission.
+- **Target-Account-Scoped `HTTP 412` Diagnostics**: Recorded `targetAccountIds` on every allocation run so concurrency limit notices strictly report runtimes belonging to the targeted account(s) and never misattribute GPUs from other accounts.
+
+---
+
+## [1.0.0] - 2026-12-21
+
+### Added
+- **Initial Release for Google Antigravity**: Right-sidebar visual panel (`sidecars/colab_panel`), background supervisor daemon, `colab-ctl` CLI, lifecycle hooks, and 18 `colab_*` MCP tools with zero external npm dependencies.
+- **Two-Stage Flagship GPU Racing & Sequential Fallback**: Sub-second parallel probing across `H100 + A100 80G + G4` (15m default) with automatic fallback across `A100 40G → TPU v6e-1 → L4 → T4 → TPU v5e-1` (10m/tier default) and task-aware TPU inclusion.
+- **Detached Background Training & Locked-VM Recovery**: Non-blocking Linux process monitor on remote Colab VMs with live `tqdm` / PyTorch / Hugging Face progress parsing, optional post-success auto-shutdown, and in-place runtime retention on non-zero exit for debugging and re-runs.
+- **Remote Jupyter Console, Notebook Runner & Auto-Mounted Google Drive**: Interactive Python / Shell / `%%bash` execution with inline Matplotlib plots, end-to-end `.ipynb` execution, cloud file browser, and silent automatic `/content/drive` mounting after one-time browser consent.
+- **Multi-Account CU Ledger, Local `0600` Secret Vault & Watchdog**: One-click `colab-cli` credential import and multi-account OAuth login, live Compute Unit balance and burn tracking, automatic `HF_TOKEN` / `WANDB_API_KEY` injection, keepalive pulses, 30-minute unattended idle auto-release, and HTTP / HTTPS / SOCKS5 proxy support.
+
+[1.1.3]: https://github.com/fengx1a0/Colab-Supervisor/compare/v1.1.2...v1.1.3
+[1.1.2]: https://github.com/fengx1a0/Colab-Supervisor/compare/v1.1.1...v1.1.2
+[1.1.1]: https://github.com/fengx1a0/Colab-Supervisor/compare/v1.1.0...v1.1.1
+[1.1.0]: https://github.com/fengx1a0/Colab-Supervisor/compare/v1.0.0...v1.1.0
+[1.0.0]: https://github.com/fengx1a0/Colab-Supervisor/releases/tag/v1.0.0

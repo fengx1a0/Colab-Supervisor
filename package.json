@@ -1,6 +1,6 @@
 {
   "name": "colab-supervisor",
-  "version": "1.1.2",
+  "version": "1.1.3",
   "description": "Google Colab GPU/TPU sidebar plugin for Google Antigravity — snipe GPUs, monitor training, debug live runtimes, and manage Google Drive & Compute Units directly from the sidebar.",
   "license": "MIT",
   "author": "fengx1a0",

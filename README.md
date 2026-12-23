@@ -9,7 +9,7 @@
     <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-334155?style=flat-square" alt="MIT License"></a>
   </p>
   <p>
-    <strong>English</strong> · <a href="./docs/README.zh-CN.md">简体中文</a>
+    <strong>English</strong> · <a href="./docs/README.zh-CN.md">简体中文</a> · <a href="./CHANGELOG.md">Changelog</a>
   </p>
 </div>
 
@@ -162,6 +162,7 @@ Once enabled, you can ask the Antigravity agent in natural language:
 colab-supervisor/
 ├── assets/                 # Plugin icon (logo.svg) & bundled Lucide icon license
 ├── docs/
+│   ├── CHANGELOG.zh-CN.md  # Simplified Chinese release changelog
 │   ├── README.zh-CN.md     # Simplified Chinese documentation
 │   └── images/             # Framed sidebar UI screenshots (EN & ZH)
 ├── hooks/                  # Antigravity task lifecycle notification hook
@@ -170,6 +171,7 @@ colab-supervisor/
 ├── scripts/                # Local Antigravity plugin installer (install-plugin.mjs)
 ├── sidecars/colab_panel/   # Antigravity right-sidebar Web UI
 ├── skills/colab-supervisor/# Agent skill guide, background service & colab-ctl CLI
+├── CHANGELOG.md            # Release history (Keep a Changelog & SemVer)
 ├── hooks.json              # Antigravity hook manifest
 ├── mcp_config.json         # Antigravity MCP manifest
 ├── plugin.json             # Antigravity plugin manifest

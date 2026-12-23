@@ -9,7 +9,7 @@
     <a href="../LICENSE"><img src="https://img.shields.io/badge/开源协议-MIT-334155?style=flat-square" alt="MIT License"></a>
   </p>
   <p>
-    <a href="../README.md">English</a> · <strong>简体中文</strong>
+    <a href="../README.md">English</a> · <strong>简体中文</strong> · <a href="./CHANGELOG.zh-CN.md">更新日志</a>
   </p>
 </div>
 
@@ -162,6 +162,7 @@ git clone https://github.com/fengx1a0/Colab-Supervisor.git "$env:USERPROFILE\.ge
 colab-supervisor/
 ├── assets/                 # 插件图标 (logo.svg) 与内置图标许可协议
 ├── docs/
+│   ├── CHANGELOG.zh-CN.md  # 简体中文版本更新日志
 │   ├── README.zh-CN.md     # 简体中文完整说明文档
 │   └── images/             # 带浅色衬底边框的侧边栏功能截图（中英双语）
 ├── hooks/                  # Antigravity 任务生命周期通知钩子
@@ -170,6 +171,7 @@ colab-supervisor/
 ├── scripts/                # 本地插件安装同步脚本 (install-plugin.mjs)
 ├── sidecars/colab_panel/   # Antigravity 右侧边栏面板 Web 前端与服务入口
 ├── skills/colab-supervisor/# Agent 技能指南、后台服务与 colab-ctl 脚本
+├── CHANGELOG.md            # 英文版本更新日志 (Keep a Changelog 规范)
 ├── hooks.json              # Antigravity 钩子配置清单
 ├── mcp_config.json         # Antigravity 工具服务清单
 ├── plugin.json             # Antigravity 插件主清单
