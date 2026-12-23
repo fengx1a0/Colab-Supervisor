@@ -200,8 +200,16 @@ details[open] > summary { margin-bottom: 8px; }
 }
 .warning .btn { min-height: 24px; padding: 2px 8px; font-size: 11.5px; }
 .sniper-note.red { border-color: var(--cb-red-line); }
-.sniper { gap: 8px; border-color: var(--cb-blue-line); padding: 10px 12px; }
+.sniper { gap: 7px; border-color: var(--cb-blue-line); padding: 10px 12px; }
 .sniper.sniper-capped, .sniper.sniper-failed { border-color: var(--cb-amber-line); }
+.sniper-head { flex-wrap: nowrap; gap: 8px; align-items: center; }
+.sniper-head > .row:first-child { flex: 1 1 0; min-width: 0; flex-wrap: nowrap; }
+.sniper-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sniper-head-actions { flex-shrink: 0; flex-wrap: nowrap; gap: 5px; }
+.sniper-head-actions .btn:not(.icon-btn) { min-height: 26px; padding: 2px 9px; font-size: 11.5px; }
+.sniper-head-actions .icon-btn { width: 26px; height: 26px; min-height: 26px; }
+.sniper-meta-bar { gap: 6px 8px; flex-wrap: wrap; align-items: center; }
+.sniper-meta-pills { gap: 5px; flex-wrap: wrap; min-width: 0; }
 .sniper-acct-pill {
   max-width: 150px;
   overflow: hidden;

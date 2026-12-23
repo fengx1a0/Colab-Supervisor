@@ -442,18 +442,18 @@ export function sniper() {
       : t('抢卡已完成','Allocated');
 
   return el('article',{class:'card stack sniper'+(failed?' sniper-failed':'')+(capped.length?' sniper-capped':'')},
-    between(
+    el('div',{class:'between sniper-head'},
       row(el('span',{class:'stamp '+(running?(capped.length?'amber':'blue'):failed?'amber':'green')},
             icon(capped.length || (failed && (errText==='TOO_MANY_ASSIGNMENTS'||errText==='QUOTA_OR_ENTITLEMENT_DENIED'))?'shield-alert':'zap',15)),
-        el('strong',{},titleText),
-        pill(stageBadge,'blue'),
-        targetBadge),
-      running
-        ? btn(t('停止','Stop'),'square',()=>mutate('sniper/stop'),'danger')
-        : row(failed&&btn(t('重配','Retry'),'refresh-cw',()=>openCreate(),'blue-btn'),dismiss)),
-    el('div',{class:'sniper-lanes-bar between'},
-      el('div',{class:'sniper-lanes'},...laneNodes),
+        el('strong',{class:'sniper-title'},titleText)),
+      el('div',{class:'row sniper-head-actions'},
+        running
+          ? btn(t('停止','Stop'),'square',()=>mutate('sniper/stop'),'danger')
+          : [failed&&btn(t('重配','Retry'),'refresh-cw',()=>openCreate(),'blue-btn'),dismiss])),
+    el('div',{class:'between sniper-meta-bar'},
+      el('div',{class:'row sniper-meta-pills'},pill(stageBadge,'blue'),targetBadge),
       note(statsParts.join(' · '))),
+    el('div',{class:'sniper-lanes'},...laneNodes),
     limitCard,
     failed && errText && !limitCard &&
       el('div',{class:'sniper-note '+(s.lastError==='CAPACITY_UNAVAILABLE'?'amber':'red')},sniperErrorText(errText)),
