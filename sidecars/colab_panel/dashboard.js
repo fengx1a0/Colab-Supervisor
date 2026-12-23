@@ -655,14 +655,27 @@ export function dashboard() {
   }).filter(Boolean);
   const unsyncedCount=unsynced.reduce((n,x)=>n+x.missing,0);
   const unsyncedNames=unsynced.map(x=>x.account.alias||x.account.displayName||x.account.email).join(t('、',', '));
-  const alerts=accounts.filter(a=>!a.isActive&&burn(a)>0).map(a=>
-    el('div',{class:'warning between'},
-      row(icon('triangle-alert',14),el('strong',{},a.alias||a.email),el('span',{class:'muted'},'· '+burn(a).toFixed(2)+' CU/hr')),
-      row(!a.frozen&&btn(t('切换','Switch'),null,()=>mutate('accounts/switch',{accountId:a.id})),
-        btn(t('停止','Stop'),'square',()=>stopAll(a.id),'danger'))));
+  const activeAcct=accounts.find(a=>a.isActive)||accounts[0];
+  const activeAcctDisplay=activeAcct
+    ? (activeAcct.alias && activeAcct.alias!==activeAcct.email
+        ? `${activeAcct.alias} (${activeAcct.email})`
+        : (activeAcct.displayName && activeAcct.displayName!==activeAcct.email
+            ? `${activeAcct.displayName} (${activeAcct.email})`
+            : activeAcct.email))
+    : '';
+  const activeAcctLine=activeAcct && el('div',{class:'active-acct-line between'},
+    el('span',{class:'row active-acct-main',title:activeAcctDisplay},
+      el('span',{class:'dot'}),
+      el('span',{class:'active-acct-prefix'},t('当前使用账号：','Active account: ')),
+      el('span',{class:'active-acct-name'},activeAcctDisplay)),
+    accounts.length>1 && el('button',{
+      type:'button',
+      class:'active-acct-jump',
+      onclick:()=>document.querySelector('.pool')?.scrollIntoView({behavior:'smooth',block:'start'}),
+    },t(`共 ${accounts.length} 个账号 · 切换`,`${accounts.length} accounts · Switch`)));
   return stack(
     offline&&el('div',{class:'warning row'},icon('triangle-alert',14),t('连接中断，当前为缓存快照','Disconnected · cached snapshot')),
-    alerts,
+    activeAcctLine,
     accounts.filter(a=>errors?.[a.id]).map(a=>el('div',{class:'warning row'},icon('circle-alert',14),a.email+': '+errors[a.id])),
     el('div',{class:'dashboard'+(!accounts.length?' needs-account':'')},pool(),metrics(),el('section',{class:'stack runtime-area'},sniper(),
       between(

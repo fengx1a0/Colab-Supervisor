@@ -8,6 +8,13 @@
 
 ---
 
+## [1.1.4] - 2026-12-24
+
+### 优化与变更 (Changed)
+- **顶部极简当前账号小字状态行**：移除总览页顶部突兀的黄色非活跃账号扣费警告卡片，改为一行轻量灰字提示当前使用账号（多账号时支持一键平滑跳转至账号池切换）。
+
+---
+
 ## [1.1.3] - 2026-12-24
 
 ### 问题修复 (Fixed)
@@ -64,6 +71,7 @@
 - **远程交互终端、Notebook 执行与 Google Drive 自动挂载**：侧边栏直连云端 Jupyter 内核运行 Python / Shell / `%%bash` 并内联渲染 Matplotlib 图表，支持本地 `.ipynb` 云端执行、可视化云端文件浏览传输，以及一次授权后新实例全自动挂载 `/content/drive`。
 - **多账号 CU 账本、本机 `0600` 密钥库与防空烧看门狗**：支持一键导入 `colab-cli` 登录态与多账号 OAuth 登录、实时算力余额与消耗速率统计、`HF_TOKEN` / `WANDB_API_KEY` 自动注入、定时保活脉冲、无操作满 30 分钟自动关机防空烧，以及 HTTP / HTTPS / SOCKS5 代理配置与测速。
 
+[1.1.4]: https://github.com/fengx1a0/Colab-Supervisor/compare/v1.1.3...v1.1.4
 [1.1.3]: https://github.com/fengx1a0/Colab-Supervisor/compare/v1.1.2...v1.1.3
 [1.1.2]: https://github.com/fengx1a0/Colab-Supervisor/compare/v1.1.1...v1.1.2
 [1.1.1]: https://github.com/fengx1a0/Colab-Supervisor/compare/v1.1.0...v1.1.1
