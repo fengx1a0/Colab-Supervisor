@@ -280,23 +280,33 @@ export function describeSniperLimit(s, running=s?.status==='running', failed=s?.
     } else if(managedOnline.length>0) {
       const managedSummary=managedOnline.map(x=>x.hardware?.gpuName||specLabel(x.accelerator)).join(t('、',', '));
       const waitingSlot=Boolean(s.forJob || capped.some(x=>x.waitingForSlot));
-      brief = running
-        ? (stillOpenLabels.length
-            ? (waitingSlot
-                ? t(`并发上限 (HTTP 412) · 继续抢占 ${stillOpenLabels.join('/')} 并每 15s 检测空位`,
-                    `VM cap (HTTP 412) · Racing ${stillOpenLabels.join('/')} & checking slots every 15s`)
-                : t(`并发上限 (HTTP 412) · 自动跳过受限档并继续抢占 ${stillOpenLabels.join('/')}`,
-                    `VM cap (HTTP 412) · Skipping capped tier & racing ${stillOpenLabels.join('/')}`))
-            : t('并发已达上限 (HTTP 412) · 每 15s 自动检测空位',
-                'Concurrent VM cap (HTTP 412) · Auto-checking for freed slot every 15s'))
-        : t('并发已达上限 (HTTP 412) · CPU 实例或多账号仍可并行创建',
-            'Concurrent VM cap (HTTP 412) · CPU VMs or multi-account still available');
+      const requestedOnlyCpu=(s.specs||[]).length>0 && (s.specs||[]).every(sp=>normalizeSpecToken(sp)==='CPU');
       const extraZh=unmanagedCount>0 ? `，另有 ${unmanagedCount} 台云端未纳管实例（${orphanSummary}）` : '';
       const extraEn=unmanagedCount>0 ? `, plus ${unmanagedCount} unmanaged cloud VM(s) (${orphanSummary})` : '';
-      detail = t(
-        `当前目标账号在线 ${managedOnline.length} 张已纳管实例 (${managedSummary})${extraZh}。Colab Pro+ 宽松时段可并行 3–4 张 GPU，但在算力高峰或连续重度使用后 Google 会将单账号 GPU 总并发动态收紧为 1 张；CPU 实例（不占 GPU 槽位）或切换多账号仍可并行创建。`,
-        `${managedOnline.length} active managed VM(s) on target account (${managedSummary})${extraEn}. Colab Pro+ allows up to 3–4 concurrent GPUs off-peak, but Google dynamically throttles total concurrent GPUs to 1 during peak load; CPU instances (0 GPU slots) or switching accounts can still run concurrently.`,
-      );
+      if(requestedOnlyCpu) {
+        brief = t('并发已达上限 (HTTP 412) · 已触及当前账号总实例上限，请释放闲置实例或切换账号',
+                  'Concurrent VM cap (HTTP 412) · Account total VM cap reached; release an idle VM or switch account');
+        detail = t(
+          `当前目标账号在线 ${managedOnline.length} 台已纳管实例 (${managedSummary})${extraZh}，已达 Google Colab 当前单账号总并发实例上限 (HTTP 412)。请释放闲置实例或切换另一账号创建。`,
+          `${managedOnline.length} active managed VM(s) on target account (${managedSummary})${extraEn}, reaching Google Colab's per-account total concurrent VM limit (HTTP 412). Release an idle VM or switch accounts.`,
+        );
+      } else {
+        brief = running
+          ? (stillOpenLabels.length
+              ? (waitingSlot
+                  ? t(`并发上限 (HTTP 412) · 继续抢占 ${stillOpenLabels.join('/')} 并每 15s 检测空位`,
+                      `VM cap (HTTP 412) · Racing ${stillOpenLabels.join('/')} & checking slots every 15s`)
+                  : t(`并发上限 (HTTP 412) · 自动跳过受限档并继续抢占 ${stillOpenLabels.join('/')}`,
+                      `VM cap (HTTP 412) · Skipping capped tier & racing ${stillOpenLabels.join('/')}`))
+              : t('并发已达上限 (HTTP 412) · 每 15s 自动检测空位',
+                  'Concurrent VM cap (HTTP 412) · Auto-checking for freed slot every 15s'))
+          : t('并发已达上限 (HTTP 412) · CPU 实例或多账号仍可并行创建',
+              'Concurrent VM cap (HTTP 412) · CPU VMs or multi-account still available');
+        detail = t(
+          `当前目标账号在线 ${managedOnline.length} 张已纳管实例 (${managedSummary})${extraZh}。Colab Pro+ 宽松时段可并行 3–4 张 GPU，但在算力高峰或连续重度使用后 Google 会将单账号 GPU 总并发动态收紧为 1 张；CPU 实例（不占 GPU 槽位）或切换多账号仍可并行创建。`,
+          `${managedOnline.length} active managed VM(s) on target account (${managedSummary})${extraEn}. Colab Pro+ allows up to 3–4 concurrent GPUs off-peak, but Google dynamically throttles total concurrent GPUs to 1 during peak load; CPU instances (0 GPU slots) or switching accounts can still run concurrently.`,
+        );
+      }
     } else {
       brief = running
         ? (stillOpenLabels.length
@@ -347,11 +357,14 @@ export function sniperLimitNotice(s, running, failed, errText) {
     isOpen && el('div',{class:'sniper-limit-more muted small'},detail));
 }
 
-let dismissedSniperAt=0;
+let dismissedSniperAt = (() => {
+  try { return Number(typeof localStorage !== 'undefined' ? localStorage.getItem('dismissedSniperAt') : 0) || 0; }
+  catch { return 0; }
+})();
 export function sniper() {
   const s=state.data.sniper;
   if(!['running','won','failed'].includes(s.status)) return null;
-  if(s.status!=='running' && s.startedAt && s.startedAt<=dismissedSniperAt) return null;
+  if(s.status!=='running' && ((s.startedAt && s.startedAt<=dismissedSniperAt) || (!s.startedAt && dismissedSniperAt>0))) return null;
   if(s.status==='won' && (state.data.sessions.some(x=>x.id===s.wonSession?.id) ||
      state.data.jobs.some(j=>j.sessionId===s.wonSession?.id))) return null;
   const accounts=state.data.accounts||[];
@@ -364,7 +377,18 @@ export function sniper() {
   const errText=s.claimError||s.lastError;
   const capped=inferCappedSpecs(s,targetIds);
   const limitCard=sniperLimitNotice(s,running,failed,errText);
-  const dismiss=!running && iconBtn(t('关闭提示','Dismiss'),'x',()=>{ dismissedSniperAt=s.startedAt||Date.now(); state.render(); });
+  const dismiss=!running && iconBtn(t('关闭提示','Dismiss'),'x',async()=>{
+    const ts=Number(s.startedAt)>0 ? Number(s.startedAt) : Date.now();
+    dismissedSniperAt=Math.max(dismissedSniperAt,ts);
+    try { localStorage.setItem('dismissedSniperAt',String(dismissedSniperAt)); } catch {}
+    state.data={
+      ...state.data,
+      sniper:{multiAccountRace:Boolean(s.multiAccountRace),status:'idle',accountId:null,targetAccountIds:[],logs:[]},
+    };
+    state.render();
+    await api('sniper/dismiss',{startedAt:ts}).catch(()=>{});
+    await state.refresh?.(false,true);
+  });
   const tierMins=s.raceSpecs?.length>0 ? (s.fallbackStepMinutes??10) : (s.topTierMinutes??15);
   const stageBadge=s.stage==='concurrent_top_tier'
     ? t('并发 · '+fmtWait(s.topTierMinutes??15),'Race · '+fmtWait(s.topTierMinutes??15))
@@ -413,7 +437,7 @@ export function sniper() {
         : t('高频并发抢卡中','High-speed GPU racing'))
     : failed
       ? ((errText==='TOO_MANY_ASSIGNMENTS' || errText==='QUOTA_OR_ENTITLEMENT_DENIED')
-          ? t('已达并发/配额上限','GPU limit reached')
+          ? t('已达并发/配额上限','Concurrency / quota limit')
           : t('抢卡未命中','Allocation unavailable'))
       : t('抢卡已完成','Allocated');
 
@@ -632,7 +656,8 @@ export function dashboard() {
   const unsyncedCount=unsynced.reduce((n,x)=>n+x.missing,0);
   const unsyncedNames=unsynced.map(x=>x.account.alias||x.account.displayName||x.account.email).join(t('、',', '));
   const alerts=accounts.filter(a=>!a.isActive&&burn(a)>0).map(a=>
-    el('div',{class:'warning between'},row(icon('triangle-alert',14),a.alias||a.email,burn(a).toFixed(2)+' CU/hr'),
+    el('div',{class:'warning between'},
+      row(icon('triangle-alert',14),el('strong',{},a.alias||a.email),el('span',{class:'muted'},'· '+burn(a).toFixed(2)+' CU/hr')),
       row(!a.frozen&&btn(t('切换','Switch'),null,()=>mutate('accounts/switch',{accountId:a.id})),
         btn(t('停止','Stop'),'square',()=>stopAll(a.id),'danger'))));
   return stack(

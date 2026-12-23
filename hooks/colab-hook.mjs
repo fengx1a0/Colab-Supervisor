@@ -55,10 +55,15 @@ async function hook(input) {
   if (!endpoint) return {};
   const {events = [], idleSessions = []} = await request(endpoint, 'inbox', {peek:1}, {timeoutMs:90, method:'GET'});
   const daemonState = readJson('daemon-state.json', null);
+  const sniperDismissedAt = Number(readJson('ui-dismissed.json', null)?.sniperDismissedAt) || 0;
   const seenMap = getSeenMap(readJson('hook-seen.json', null));
   const jobs = Array.isArray(daemonState?.jobs) ? daemonState.jobs : [];
   const freshEvents = events.filter(event => {
     if (!important.has(event?.type)) return false;
+    if ((event.type === 'sniper_failed' || event.type === 'sniper_won') && sniperDismissedAt > 0 &&
+        (Number(event.data?.startedAt) || Number(event.ts) || 0) <= sniperDismissedAt) {
+      return false;
+    }
     if (isSupersededFailure(event, jobs)) return false;
     const parsed = parseCursor(event.cursor);
     if (parsed && parsed.seq <= (seenMap[parsed.instanceId] ?? 0)) {

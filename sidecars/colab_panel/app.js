@@ -6,7 +6,7 @@ import {renderWorkbench,selectSession,openTraining,flushWorkbenchMount} from './
 const header = document.getElementById('header'), view = document.getElementById('view');
 const isPanelVisible = () => typeof document !== 'undefined' ? !document.hidden : false;
 const VERBOSE_WAIT_TYPES = new Set(['sniper_log', 'sniper_retry']);
-const SILENT_EVENT_TYPES = new Set(['sniper_tier_limit', 'sniper_log', 'sniper_retry', 'job_cancelled', 'sniper_slot_waiting']);
+const SILENT_EVENT_TYPES = new Set(['sniper_tier_limit', 'sniper_log', 'sniper_retry', 'job_cancelled', 'sniper_slot_waiting', 'sniper_dismissed']);
 
 let lastTitle, requestId=0, nextRemote=0, waiting=false, timer, waitController=null;
 let lastVerboseRefreshAt = 0, verboseRefreshTimer = null;

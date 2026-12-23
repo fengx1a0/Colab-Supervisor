@@ -11,7 +11,7 @@ import { bridgeCall, request, runningEndpoint } from '../../lib/bridge-client.mj
 import { computeLedger, priceFor, REFERENCE_PRICES } from '../../lib/ledger.mjs';
 import { resolveProxy } from '../../lib/proxy-transport.mjs';
 import { scrubObject } from '../../lib/redact.mjs';
-import { readJson } from '../../lib/storage.mjs';
+import { readJson, updateJson } from '../../lib/storage.mjs';
 import { listMasked } from '../../lib/vault.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -40,7 +40,7 @@ const actions = new Set([
   'accounts/update-billing', 'accounts/delete',
   'runtimes/create', 'runtimes/probe', 'runtimes/keepalive-toggle', 'runtimes/stop', 'runtimes/stop-all',
   'runtimes/adopt', 'runtimes/inject-vault', 'runtimes/web-url', 'runtimes/mount-drive', 'runtimes/complete-drive',
-  'sniper/start', 'sniper/status', 'sniper/stop',
+  'sniper/start', 'sniper/status', 'sniper/stop', 'sniper/dismiss',
   'jobs/submit', 'jobs/list', 'jobs/get', 'jobs/update', 'jobs/logs', 'jobs/ping', 'jobs/cancel', 'jobs/remove',
   'console/exec', 'console/output', 'console/interrupt', 'console/restart-kernel', 'console/shutdown-kernel',
   'console/history', 'console/clear-history', 'console/run-notebook', 'console/install-packages',
@@ -74,6 +74,25 @@ async function quickUpload({ sessionId, remotePath, base64 }) {
   }
 }
 
+function applyDismissedFilter(payload) {
+  if (!payload || typeof payload !== 'object') return payload;
+  const dismissedAt = Number(readJson('ui-dismissed.json', {})?.sniperDismissedAt) || 0;
+  const s = payload.sniper;
+  if (dismissedAt > 0 && s && s.status && s.status !== 'running' && (Number(s.startedAt) || 0) <= dismissedAt) {
+    return {
+      ...payload,
+      sniper: {
+        multiAccountRace: Boolean(s.multiAccountRace),
+        status: 'idle',
+        accountId: null,
+        targetAccountIds: [],
+        logs: [],
+      },
+    };
+  }
+  return payload;
+}
+
 function localSnapshot() {
   try {
     const settings = { sniper: {}, ...readJson('settings.json', {}) };
@@ -84,13 +103,13 @@ function localSnapshot() {
         a.lastCcu.currentBalance <= (settings.lowBalanceCu ?? 10),
     }));
     const prices = Object.fromEntries(Object.keys(REFERENCE_PRICES).map(k => [k, [priceFor(k), priceFor(k, true)]]));
-    return scrubObject({
+    return applyDismissedFilter(scrubObject({
       offline: true, cursor: null, accounts, sessions: state.sessions || [], jobs: state.jobs || [],
       pendingDrive: [], errors: {}, prices, sniper: { status: 'idle' },
       unread: (state.inbox || []).length, settings, vault: listMasked(), downloadDir,
       proxyActive: false, lastSync: accounts[0]?.lastCcu?.updatedAt ? Date.parse(accounts[0].lastCcu.updatedAt) : 0,
       watchdogStatus: { idleWarnings: [], orphans: [], leftRunning: [] },
-    });
+    }));
   } catch {
     return {
       offline: true, cursor: null, accounts: [], sessions: [], jobs: [], pendingDrive: [], errors: {}, prices: {},
@@ -125,15 +144,15 @@ function refresh(params) {
       call('overview', params), call('settings/get'), call('vault/list-masked'), call('jobs/list'),
     ]);
     const proxyActive = Boolean(await resolveProxy(settings).catch(() => null));
-    const result = scrubObject({
+    const result = applyDismissedFilter(scrubObject({
       ...overview, settings, vault, jobs, downloadDir, proxyActive, offline: false, dormant: false, warming: false,
-    });
+    }));
     if (current === revision) {
       cached = result;
       dirtyAfterMutation = false;
     }
     return result;
-  })().catch(() => ({ ...(cached.accounts?.length || cached.jobs?.length ? cached : localSnapshot()), offline: true, warming: false }))
+  })().catch(() => applyDismissedFilter({ ...(cached.accounts?.length || cached.jobs?.length ? cached : localSnapshot()), offline: true, warming: false }))
     .finally(() => { if (pending.get(key) === update) pending.delete(key); });
   pending.set(key, update);
   return update;
@@ -149,7 +168,7 @@ async function overview({ localOnly, force, accelerator, highMem, panelVisible }
     const response = await Promise.race([
       update,
       new Promise(resolve => {
-        timer = setTimeout(() => resolve({ ...cached, warming: true }), 180);
+        timer = setTimeout(() => resolve(applyDismissedFilter({ ...cached, warming: true })), 180);
       }),
     ]);
     if (localOnly && !response.lastSync && !response.warming && !response.offline && !response.dormant) {
@@ -166,6 +185,25 @@ async function dispatch(data, signal) {
   if (action === 'overview') return overview(params);
   if (action === 'files/quick-upload') return quickUpload(params);
   if (!actions.has(action)) invalid('Unknown panel action', 404);
+  if (action === 'sniper/dismiss') {
+    const prev = Number(readJson('ui-dismissed.json', {})?.sniperDismissedAt) || 0;
+    const targetTs = Number(params.startedAt) > 0 ? Number(params.startedAt) : Date.now();
+    const sniperDismissedAt = Math.max(prev, targetTs);
+    updateJson('ui-dismissed.json', {}, cur => ({
+      ...cur,
+      sniperDismissedAt: Math.max(Number(cur?.sniperDismissedAt) || 0, sniperDismissedAt),
+      updatedAt: Date.now(),
+    }));
+    const ep = await runningEndpoint();
+    if (ep) {
+      await request(ep, 'sniper/dismiss', { startedAt: sniperDismissedAt }, { timeoutMs: 3000 }).catch(() => null);
+    }
+    cached = applyDismissedFilter(cached);
+    revision++;
+    dirtyAfterMutation = true;
+    pending.clear();
+    return { dismissed: true, sniperDismissedAt };
+  }
   if (action === 'wait' || action === 'inbox') {
     const ep = await runningEndpoint();
     if (!ep) {
