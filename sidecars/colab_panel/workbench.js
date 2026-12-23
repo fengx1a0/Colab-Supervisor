@@ -1,7 +1,8 @@
 import {
   state, t, el, icon, btn, iconBtn, api, mutate, refresh, render, toast, field, toggle,
-  drawer, confirmAction, pill,
+  drawer, drawerModeTabs, confirmAction, pill,
 } from './ui.js';
+import { specLabel, rate, normalizeSpecToken } from './forms.js';
 
 const box = (cls, ...children) => el('div', { class: cls }, ...children);
 const row = (...items) => box('row wb-row', ...items);
@@ -10,14 +11,22 @@ const title = text => el('strong', { class: 'title' }, text);
 const note = text => el('span', { class: 'small muted' }, text);
 const option = (value, label) => el('option', { value }, label);
 const input = (placeholder, value = '') => el('input', { placeholder, value, spellcheck: false });
-const empty = (name, text) => box('empty wb-empty', icon(name, 23), el('span', {}, text));
+const empty = (name, text) => box('wb-empty', icon(name, 16), el('span', {}, text));
 const checked = label => label.querySelector('input').checked;
 const account = id => state.data.accounts?.find(a => a.id === id);
 const session = id => state.data.sessions?.find(s => s.id === id);
 const userName = id => account(id)?.alias || account(id)?.email || id?.slice(0, 8);
 const baseDir = () => state.workspace || state.data.downloadDir || '';
 const join = (dir, leaf) => dir ? dir.replace(/\/+$/, '') + '/' + leaf : leaf;
-const describe = s => [s.accelerator || 'CPU', userName(s.accountId), s.name || s.endpoint || s.id].filter(Boolean).join(' · ');
+export function sessionSpecLabel(s) {
+  const acc = normalizeSpecToken(s?.accelerator);
+  if (acc === 'A100') {
+    const is80 = Number.isFinite(s?.hardware?.vramTotalMb) ? s.hardware.vramTotalMb >= 70 * 1024 : Boolean(s?.highMem);
+    return specLabel(is80 ? 'A100_80G' : 'A100_40G');
+  }
+  return specLabel(acc);
+}
+const describe = s => [sessionSpecLabel(s), userName(s.accountId), s.name || s.endpoint || s.id].filter(Boolean).join(' · ');
 const finished = job => ['failed', 'completed', 'cancelled'].includes(job.status);
 const digits = n => Number.isFinite(n) ? String(+n.toPrecision(5)) : '–';
 const fail = e => toast(e.message || String(e), 'red');
@@ -30,14 +39,28 @@ function tool(label, name, onClick, kind = 'ghost') {
 
 async function copy(text) {
   await navigator.clipboard.writeText(text);
-  toast(t('已复制', 'Copied'));
+  toast(t('已复制', 'Copied'), '', { dedupKey: 'copy' });
 }
 
 function duration(seconds) {
   if (!Number.isFinite(seconds)) return '–';
   const n = Math.max(0, Math.round(seconds));
   const two = value => String(value).padStart(2, '0');
+  const h = Math.floor(n / 3600), m = Math.floor(n / 60) % 60, s = n % 60;
+  return h > 0 ? [h, m, s].map(two).join(':') : [m, s].map(two).join(':');
+}
+
+function fullDuration(seconds) {
+  if (!Number.isFinite(seconds)) return '–';
+  const n = Math.max(0, Math.round(seconds));
+  const two = value => String(value).padStart(2, '0');
   return [Math.floor(n / 3600), Math.floor(n / 60) % 60, n % 60].map(two).join(':');
+}
+
+function compactPhaseDur(seconds) {
+  if (!Number.isFinite(seconds) || seconds < 0) return '';
+  if (seconds < 60) return Math.max(0, Math.round(seconds)) + 's';
+  return duration(seconds);
 }
 
 function clock(ts) {
@@ -51,14 +74,319 @@ function fullLocalTime(ts) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
-function fullLocalRange(startTs, endTs) {
-  if (!Number.isFinite(startTs)) return '–';
-  const startStr = fullLocalTime(startTs);
-  if (!Number.isFinite(endTs)) return startStr;
-  const s = new Date(startTs), e = new Date(endTs);
-  const sameDay = s.getFullYear() === e.getFullYear() && s.getMonth() === e.getMonth() && s.getDate() === e.getDate();
-  return `${startStr} – ${sameDay ? clock(endTs) : fullLocalTime(endTs)}`;
+function shortRunTime(ts) {
+  if (!Number.isFinite(ts)) return '–';
+  const d = new Date(ts);
+  const p = n => String(n).padStart(2, '0');
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
+
+/* ==========================================================================
+ * Structured train.log Cleaning, Classification & Root-Cause Engine
+ * ========================================================================== */
+
+const ANSI_RE = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]/g;
+const TRACEBACK_HEAD_RE = /^\s*Traceback \(most recent call last\):/;
+const CHAINED_TB_RE = /^\s*(?:During handling of the above exception, another exception occurred:|The above exception was the direct cause of the following exception:)\s*$/;
+const STACK_FRAME_RE = /^\s*File "[^"]+", line \d+/;
+const EXCEPTION_LINE_RE = /^\s*(?:[A-Za-z_][\w.]*(?:Error|Exception|Fault)|KeyboardInterrupt|SystemExit)(?::|\s|$)/;
+const FATAL_ERROR_RE = /\b(?:CUDA out of memory|OutOfMemoryError|CUDA error|NCCL error|CUBLAS_STATUS\w*|Segmentation fault|core dumped|ERR!)\b/i;
+const EXIT_ERROR_RE = /\b(?:exit(?:ed)?(?:\s+with)?\s+code\s+[1-9]\d*|returncode\s*[=:]\s*[1-9]\d*)\b/i;
+const LOG_ERROR_PREFIX_RE = /(?:^|\s)(?:\[ERROR\]|ERROR:|CRITICAL:|FATAL:)/;
+const WARN_RE = /\b(?:WARNING|WARN|[A-Z][A-Za-z0-9_]*Warning)\b/;
+const PROGRESS_RE = /\b\d{1,3}%\|[^|\r\n]*\||\[\d{1,3}:\d{2}(?::\d{2})?<[\d?:]+,\s*[\d.?]+\s*(?:it\/s|s\/it|ex\/s|samples\/s|B\/s|kB\/s|MB\/s|GB\/s)\]|\b\d{1,3}%\s+\|[\u2580-\u259f#=-]+\|/i;
+const NOISE_RE = /^\s*(?:Requirement already satisfied:|Collecting \S+|Using cached \S+|Downloading \S+|Installing collected packages:|Successfully installed |Already up to date\.|Looking in indexes:|Obtaining \S+|Preparing metadata |Building wheel for |Created wheel for |Stored in directory:)/;
+const METRIC_MILESTONE_RE = /\b(?:Saved checkpoint|Saving checkpoint|Saving model|Best model|Eval(?:uation)? results?)\b/i;
+const METRIC_KV_RE = /\b(?:epoch|step|iter|global_step|loss|train_loss|val_loss|eval_loss|lr|learning_rate|perplexity|ppl|tok\/s|tokens\/s|TFLOPS)\b[\s=:/]+[-+]?\d/i;
+const NORMAL_LOG_HEAD_RE = /^(?:\[\d{4}-\d{2}-\d{2}|\d{4}-\d{2}-\d{2}[T ]|\d{2}:\d{2}:\d{2}\b|(?:INFO|DEBUG|TRACE)\b|\[(?:INFO|DEBUG)\]|>>>|\$\s|\+\s)/;
+const WRAPPER_EXC_RE = /\b(?:CalledProcessError|ChildFailedError|SubprocessError|SystemExit)\b/;
+
+function stripAnsiAndBackspaces(raw) {
+  const noAnsi = String(raw || '').replace(ANSI_RE, '');
+  if (!noAnsi.includes('\x08')) return noAnsi;
+  const out = [];
+  for (let i = 0; i < noAnsi.length; i++) {
+    const ch = noAnsi[i];
+    if (ch === '\x08') {
+      if (out.length > 0 && out[out.length - 1] !== '\n' && out[out.length - 1] !== '\r') {
+        out.pop();
+      }
+    } else {
+      out.push(ch);
+    }
+  }
+  return out.join('');
+}
+
+function resolveCrText(rawLine) {
+  const nonEmpty = String(rawLine || '').split('\r').filter(s => s.trim().length > 0);
+  return {
+    text: nonEmpty.length ? nonEmpty[nonEmpty.length - 1].replace(/\s+$/, '') : '',
+    overwrites: Math.max(0, nonEmpty.length - 1),
+  };
+}
+
+function nextNonEmptyIsChained(rawLines, fromIdx) {
+  for (let j = fromIdx + 1; j <= Math.min(rawLines.length - 1, fromIdx + 2); j++) {
+    const peek = resolveCrText(rawLines[j]).text;
+    if (!peek.trim()) continue;
+    return CHAINED_TB_RE.test(peek) || TRACEBACK_HEAD_RE.test(peek);
+  }
+  return false;
+}
+
+export function extractErrorHeadline(parsedLines, fallbackError = '') {
+  const entries = Array.isArray(parsedLines)
+    ? parsedLines.map((item, idx) => typeof item === 'string'
+        ? { num: idx + 1, text: item.trim(), kind: 'error' }
+        : item)
+    : [];
+
+  const candidates = [];
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const line = entries[i];
+    const trimmed = String(line?.text || '').trim();
+    if (!trimmed) continue;
+    if (TRACEBACK_HEAD_RE.test(trimmed) || CHAINED_TB_RE.test(trimmed) || STACK_FRAME_RE.test(line.text || '')) continue;
+    if (/^[~^]+$/.test(trimmed)) continue;
+    if (/^Training exited with code \d+$/i.test(trimmed)) continue;
+
+    const isConcreteExc = EXCEPTION_LINE_RE.test(trimmed) || FATAL_ERROR_RE.test(trimmed) || /^\s*Killed\b/.test(trimmed);
+    if (isConcreteExc || line.kind === 'error') {
+      candidates.push({ num: line.num, text: trimmed, concrete: isConcreteExc, wrapper: WRAPPER_EXC_RE.test(trimmed) });
+      if (candidates.length >= 12) break;
+    }
+  }
+
+  let best = candidates.find(c => c.concrete && !c.wrapper)
+    || candidates.find(c => c.concrete)
+    || candidates.find(c => !c.wrapper)
+    || candidates[0]
+    || null;
+
+  let text = best?.text || '';
+  if (!text && fallbackError) {
+    const fb = stripAnsiAndBackspaces(fallbackError).trim();
+    const m = /^Training exited with code (\d+)$/i.exec(fb);
+    if (m) {
+      const tailInfo = [...entries].reverse().find(l => l.text && l.text.trim() && l.kind !== 'noise' && l.kind !== 'progress');
+      text = tailInfo ? tailInfo.text.trim() : `Exit code ${m[1]}`;
+    } else {
+      text = fb;
+    }
+  }
+  return text.length > 180 ? text.slice(0, 177) + '…' : text;
+}
+
+export function parseStructuredLog(rawText, jobError = '') {
+  const cleaned = stripAnsiAndBackspaces(rawText);
+  if (!cleaned && !jobError) {
+    return {
+      lines: [], compactItems: [], issueItems: [],
+      errorLineCount: 0, warnLineCount: 0, errorBlockCount: 0, issueCount: 0,
+      headline: '', primaryErrorLine: null,
+    };
+  }
+
+  const rawLines = cleaned ? cleaned.split('\n') : [];
+  if (rawLines.length && rawLines[rawLines.length - 1] === '') rawLines.pop();
+
+  const lines = [];
+  let tbState = 'none';
+  let excTailCount = 0;
+
+  for (let i = 0; i < rawLines.length; i++) {
+    const { text, overwrites } = resolveCrText(rawLines[i]);
+    const trimmed = text.trim();
+    let kind = 'info';
+
+    if (TRACEBACK_HEAD_RE.test(text) || CHAINED_TB_RE.test(text)) {
+      tbState = 'frames';
+      excTailCount = 0;
+      kind = 'error';
+    } else if (tbState === 'frames') {
+      if (!trimmed) {
+        if (nextNonEmptyIsChained(rawLines, i)) kind = 'error';
+        else tbState = 'none';
+      } else if (/^\s+\S/.test(text)) {
+        kind = 'error';
+      } else if (EXCEPTION_LINE_RE.test(trimmed) || FATAL_ERROR_RE.test(trimmed)) {
+        kind = 'error';
+        tbState = 'exc_tail';
+        excTailCount = 0;
+      } else {
+        tbState = 'none';
+      }
+    } else if (tbState === 'exc_tail') {
+      if (!trimmed) {
+        if (nextNonEmptyIsChained(rawLines, i)) {
+          kind = 'error';
+          tbState = 'frames';
+        } else {
+          tbState = 'none';
+        }
+      } else if (EXCEPTION_LINE_RE.test(trimmed) || FATAL_ERROR_RE.test(trimmed)) {
+        kind = 'error';
+        excTailCount = 0;
+      } else if (
+        excTailCount < 4 &&
+        !WARN_RE.test(text) && !PROGRESS_RE.test(text) && !NOISE_RE.test(text) &&
+        !METRIC_MILESTONE_RE.test(text) && !METRIC_KV_RE.test(text) &&
+        !NORMAL_LOG_HEAD_RE.test(trimmed)
+      ) {
+        kind = 'error';
+        excTailCount++;
+      } else {
+        tbState = 'none';
+      }
+    }
+
+    if (kind === 'info' && trimmed) {
+      if (STACK_FRAME_RE.test(text) || EXCEPTION_LINE_RE.test(trimmed) || FATAL_ERROR_RE.test(trimmed) ||
+          /^\s*Killed\b/.test(text) || EXIT_ERROR_RE.test(trimmed) || LOG_ERROR_PREFIX_RE.test(text)) {
+        kind = 'error';
+        if (EXCEPTION_LINE_RE.test(trimmed)) {
+          tbState = 'exc_tail';
+          excTailCount = 0;
+        }
+      } else if (WARN_RE.test(text)) {
+        kind = 'warn';
+      } else if (PROGRESS_RE.test(text)) {
+        kind = 'progress';
+      } else if (NOISE_RE.test(text)) {
+        kind = 'noise';
+      } else if (METRIC_MILESTONE_RE.test(text) || METRIC_KV_RE.test(text)) {
+        kind = 'metric';
+      }
+    }
+
+    lines.push({ num: i + 1, text, kind, overwrites });
+  }
+
+  let errorLineCount = 0, warnLineCount = 0, errorBlockCount = 0, issueCount = 0;
+  let prevError = false, prevIssue = false;
+  for (const l of lines) {
+    const isErr = l.kind === 'error';
+    const isIss = isErr || l.kind === 'warn';
+    if (isErr) {
+      errorLineCount++;
+      if (!prevError) errorBlockCount++;
+    } else if (l.kind === 'warn') {
+      warnLineCount++;
+    }
+    if (isIss && !prevIssue) issueCount++;
+    prevError = isErr;
+    prevIssue = isIss;
+  }
+
+  // Build compact items: collapse consecutive progress lines to latest + fold >= 5 consecutive noise lines
+  const compactItems = [];
+  const foldAnchors = new Map();
+  let idx = 0;
+  let prevBlank = false;
+  while (idx < lines.length) {
+    const cur = lines[idx];
+    if (cur.kind === 'progress') {
+      let end = idx;
+      let totalUpdates = cur.overwrites || 0;
+      while (end + 1 < lines.length && lines[end + 1].kind === 'progress') {
+        end++;
+        totalUpdates += 1 + (lines[end].overwrites || 0);
+      }
+      const kept = lines[end];
+      compactItems.push({ type: 'line', line: kept, repeatCount: totalUpdates });
+      prevBlank = false;
+      idx = end + 1;
+      continue;
+    }
+    if (cur.kind === 'noise') {
+      let end = idx;
+      while (end + 1 < lines.length && lines[end + 1].kind === 'noise') end++;
+      const count = end - idx + 1;
+      if (count >= 5) {
+        // Key by end-line content anchor rather than cur.num so 32KB sliding-window head trims never collapse an open fold
+        const endSig = lines[end].text.trim().slice(0, 64);
+        const occ = (foldAnchors.get(endSig) || 0) + 1;
+        foldAnchors.set(endSig, occ);
+        compactItems.push({
+          type: 'fold',
+          foldId: `noise:${occ}:${endSig}`,
+          count,
+          lines: lines.slice(idx, end + 1),
+        });
+      } else {
+        for (let k = idx; k <= end; k++) {
+          compactItems.push({ type: 'line', line: lines[k], repeatCount: lines[k].overwrites || 0 });
+        }
+      }
+      prevBlank = false;
+      idx = end + 1;
+      continue;
+    }
+    if (!cur.text.trim()) {
+      if (!prevBlank) {
+        compactItems.push({ type: 'line', line: cur, repeatCount: 0 });
+        prevBlank = true;
+      }
+      idx++;
+      continue;
+    }
+    prevBlank = false;
+    compactItems.push({ type: 'line', line: cur, repeatCount: cur.overwrites || 0 });
+    idx++;
+  }
+
+  // Build issue-only items (error/warn lines + +-1 line context)
+  const keepIdx = new Set();
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].kind === 'error' || lines[i].kind === 'warn') {
+      if (i > 0) keepIdx.add(i - 1);
+      keepIdx.add(i);
+      if (i + 1 < lines.length) keepIdx.add(i + 1);
+    }
+  }
+  const sortedKeep = [...keepIdx].sort((a, b) => a - b);
+  const issueItems = [];
+  let lastKept = -1;
+  for (const k of sortedKeep) {
+    if (lastKept !== -1 && k - lastKept > 1) {
+      issueItems.push({ type: 'gap', skipped: k - lastKept - 1 });
+    }
+    issueItems.push({ type: 'line', line: lines[k], repeatCount: lines[k].overwrites || 0 });
+    lastKept = k;
+  }
+
+  const headline = extractErrorHeadline(lines, jobError);
+  let primaryErrorLine = null;
+  if (headline) {
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (lines[i].text.trim() === headline || (lines[i].kind === 'error' && lines[i].text.includes(headline.slice(0, 32)))) {
+        primaryErrorLine = lines[i].num;
+        break;
+      }
+    }
+  }
+  if (!primaryErrorLine) {
+    const lastErr = [...lines].reverse().find(l => l.kind === 'error');
+    if (lastErr) primaryErrorLine = lastErr.num;
+  }
+
+  return {
+    lines,
+    compactItems,
+    issueItems,
+    errorLineCount,
+    warnLineCount,
+    errorBlockCount,
+    issueCount,
+    headline,
+    primaryErrorLine,
+  };
+}
+
+/* ==========================================================================
+ * Training Job Submission Drawer (openTraining)
+ * ========================================================================== */
 
 function transfers(upload, initial = []) {
   const pairs = new Map();
@@ -75,11 +403,17 @@ function transfers(upload, initial = []) {
     pairs.set(line, { local, remote });
     if (focusInput) local.focus();
   }
-  for (const item of initial) if (item?.localPath && item?.remotePath) add(item, false);
+  function resetWith(items = []) {
+    pairs.clear();
+    list.replaceChildren();
+    for (const item of items) if (item?.localPath && item?.remotePath) add(item, false);
+  }
+  resetWith(initial);
   return {
     node: box('wb-transfer',
-      head(el('strong', {}, upload ? t('上传文件或目录', 'Upload files or folders') :
-        t('下载训练产物', 'Download artifacts')), btn(t('添加路径', 'Add path'), 'plus', () => add(), 'ghost')), list),
+      head(el('strong', {}, upload ? t('上传文件 / 目录', 'Upload files / folders') :
+        t('回传训练产物', 'Download artifacts')), btn(t('添加', 'Add'), 'plus', () => add(), 'ghost')), list),
+    resetWith,
     read: () => Array.from(pairs.values(), ({ local, remote }) => {
       const localPath = local.value.trim(), remotePath = remote.value.trim();
       if (!localPath || !remotePath) throw Error(t('请填写本地与云端路径', 'Both local and remote paths are required'));
@@ -88,93 +422,206 @@ function transfers(upload, initial = []) {
   };
 }
 
+function sessionMatchesPresetSpec(s, specToken) {
+  if (!specToken || !s) return true;
+  const sAcc = normalizeSpecToken(s.accelerator);
+  const want = normalizeSpecToken(specToken);
+  if (want === 'A100_80G') {
+    return sAcc === 'A100' &&
+      (Number.isFinite(s.hardware?.vramTotalMb) ? s.hardware.vramTotalMb >= 70 * 1024 : Boolean(s.highMem));
+  }
+  if (want === 'A100_40G') {
+    return sAcc === 'A100' &&
+      !(Number.isFinite(s.hardware?.vramTotalMb) ? s.hardware.vramTotalMb >= 70 * 1024 : Boolean(s.highMem));
+  }
+  return sAcc === want;
+}
+
 export function openTraining(preset) {
-  const presetJob = preset && typeof preset === 'object' && !('target' in preset) ? preset : null;
+  const isJobObj = Boolean(preset && typeof preset === 'object' && ('status' in preset || 'spec' in preset));
+  const presetJob = isJobObj ? preset : (preset?.lastRun || null);
   const spec = presetJob?.spec || {};
-  const name = input(t('任务名称', 'Job name'), presetJob?.name ? (presetJob.status ? presetJob.name + '-fix' : presetJob.name) : '');
-  const available = (state.data.sessions || []).filter(s => s.status === 'ready' &&
-    !state.data.jobs?.some(job => job.sessionId === s.id && !finished(job)));
-  const preferredSessionId = (presetJob?.sessionId && available.some(s => s.id === presetJob.sessionId))
-    ? presetJob.sessionId
-    : (available[0]?.id || '');
+
+  const modeBar = drawerModeTabs('job', [
+    { id: 'allocate', label: t('分配算力实例', 'Allocate VM'), iconName: 'zap', onSelect: () => state.openCreate?.(preset?.accelerator) },
+    { id: 'job', label: t('提交后台任务', 'Submit job'), iconName: 'play' },
+  ]);
+
+  const readySessions = (state.data.sessions || []).filter(s => s.status === 'ready');
+  const activeAcct = (state.data.accounts || []).find(a => a.isActive);
+  const isSessionBusyNow = sid => Boolean((state.data.jobs || []).some(j => j.sessionId === sid && !finished(j)));
+  const requestedSid = preset?.sessionId || presetJob?.sessionId || '';
+  const onActiveAcct = s => !activeAcct || s.accountId === activeAcct.id;
+  const defaultIdle = preset?.accelerator
+    ? (readySessions.find(s => onActiveAcct(s) && !isSessionBusyNow(s.id) && sessionMatchesPresetSpec(s, preset.accelerator))?.id || '')
+    : (readySessions.find(s => onActiveAcct(s) && !isSessionBusyNow(s.id))?.id || '');
+  const preferredSessionId = (requestedSid && readySessions.some(s => s.id === requestedSid))
+    ? requestedSid
+    : defaultIdle;
+
   const target = el('select', {},
-    available.map(s => option(s.id, t('⚡ 复用在线实例（免抢卡）：', '⚡ Reuse live GPU: ') + describe(s))),
-    option('', t('🔍 自动抢占新实例（两阶段并发+回退）', '🔍 Acquire a new runtime')));
+    readySessions.map(s => option(
+      s.id,
+      (isSessionBusyNow(s.id)
+        ? t('● 在线实例 (当前运行中)：', '● Live VM (busy): ')
+        : t('⚡ 复用在线实例：', '⚡ Reuse live VM: ')) + describe(s),
+    )),
+    option('', t('🔍 自动抢占新实例（并发 + 兜底）', '🔍 Acquire new runtime')));
   target.value = preferredSessionId;
-  const allocation = state.allocationFields('job');
+
+  const allocation = state.allocationFields('job', preset?.accelerator);
   const allocationBox = el('fieldset', { class: 'wb-allocation' }, allocation.node);
-  const syncTarget = () => { allocationBox.hidden = allocationBox.disabled = !!target.value; };
-  target.onchange = syncTarget;
-  syncTarget();
-  const uploads = transfers(true, spec.uploadPaths || []), downloads = transfers(false, spec.downloadPaths || presetJob?.downloadPaths || []);
+
+  const name = input(t('可选，默认取脚本名', 'Optional job name'), isJobObj && presetJob?.name ? presetJob.name : '');
+  const uploads = transfers(true, spec.uploadPaths || []);
+  const downloads = transfers(false, spec.downloadPaths || (isJobObj ? presetJob?.downloadPaths : []) || []);
   const useScript = Boolean(spec.scriptPath && !spec.command);
-  const mode = el('select', {}, option('command', t('Shell 命令', 'Shell command')),
-    option('script', t('本地 Python 脚本', 'Local Python script')));
+  const mode = el('select', { class: 'wb-entry-mode' },
+    option('command', t('Shell 命令', 'Shell command')),
+    option('script', t('本地 Python 脚本', 'Local .py script')));
   mode.value = useScript ? 'script' : 'command';
-  const script = input(join(baseDir(), 'train.py'), spec.scriptPath || '');
-  const command = el('textarea', { rows: 3, spellcheck: false, class: 'mono', placeholder: 'python -u /content/src/train.py' });
-  command.value = spec.command || '';
+
+  const script = input(join(baseDir(), 'train.py'), isJobObj ? (spec.scriptPath || '') : '');
+  const command = el('textarea', { rows: 3, spellcheck: false, class: 'mono', placeholder: 'python3 -u /content/train.py --epochs 10' });
+  command.value = isJobObj ? (spec.command || '') : '';
   const syncMode = () => { script.hidden = mode.value !== 'script'; command.hidden = !script.hidden; };
   mode.onchange = syncMode;
   syncMode();
-  const packages = input('torch, transformers, datasets', (spec.packages || []).join(', '));
-  const requirements = input(join(baseDir(), 'requirements.txt'), spec.requirementsPath || '');
-  const estimate = el('input', { type: 'number', min: 1, placeholder: '60', value: presetJob?.estimatedMinutes || '' });
+
+  const packages = input('torch, transformers, accelerate', isJobObj ? (spec.packages || []).join(', ') : '');
+  const requirements = input(join(baseDir(), 'requirements.txt'), isJobObj ? (spec.requirementsPath || '') : '');
+  const estimate = el('input', { type: 'number', min: 1, placeholder: '60', value: isJobObj ? (presetJob?.estimatedMinutes || '') : '' });
   const autoStop = toggle(
-    t('训练成功后自动释放实例（失败/中断始终保留供调试）', 'Release on success (always keep on failure/interrupt for debug)'),
+    t('执行成功 (exit 0) 后自动释放实例', 'Auto-release VM on clean exit (0)'),
     presetJob?.autoStop ?? true,
     () => {},
   );
   const onFailure = toggle(
-    t('训练启动后若报错，仍尝试拉取已生成的产物', 'Pull partial artifacts if training fails after launch'),
+    t('非 0 退出时仍尝试回传已生成产物', 'Pull partial artifacts on non-zero exit'),
     presetJob?.downloadOnFailure ?? false,
     () => {},
   );
-  const policyNote = box('wb-policy-note',
-    row(icon('shield-check', 15), el('strong', {}, t('抢卡锁定与在线调试保护', 'Runtime Lock & Debug Protection'))),
-    el('p', { class: 'small' }, t(
-      '从获取到实例起直至训练成功完成（exitCode = 0）前，环境准备报错、代码异常或手动中断进程均不会销毁实例，可直接修改代码或补装依赖后在此实例秒级复跑。',
-      'Once acquired, environment errors, non-zero exit codes, or manual interrupts never destroy the GPU—fix code or packages and re-run immediately on the same VM.',
-    )));
+
+  const hasSyncPreset = Boolean(
+    isJobObj && (
+      spec.packages?.length || spec.requirementsPath ||
+      spec.uploadPaths?.length || spec.downloadPaths?.length || presetJob?.downloadPaths?.length
+    )
+  );
+  const syncDetails = el('details', { class: 'wb-sync-details', ...(hasSyncPreset ? { open: true } : {}) },
+    el('summary', {}, t('依赖安装与文件同步（可选）', 'Packages & file sync (optional)')),
+    box('stack',
+      box('fields',
+        field(t('依赖包 (uv / pip)', 'Packages (uv / pip)'), packages),
+        field('requirements.txt', requirements)),
+      uploads.node,
+      downloads.node,
+      box('fields',
+        field(t('预计时长（分钟）', 'Est. minutes'), estimate),
+        box('row', onFailure))));
+
+  const findLastRunForTarget = () => {
+    const sid = target.value;
+    if (!sid) return presetJob;
+    return [...(state.data.jobs || [])].reverse().find(j => j.sessionId === sid) || presetJob;
+  };
+
+  const loadPrevBtn = btn(t('载入上轮命令', 'Load last command'), 'rotate-ccw', () => {
+    const prev = findLastRunForTarget();
+    if (!prev) return;
+    const pSpec = prev.spec || {};
+    if (pSpec.scriptPath && !pSpec.command) {
+      mode.value = 'script';
+      script.value = pSpec.scriptPath;
+    } else if (pSpec.command) {
+      mode.value = 'command';
+      command.value = pSpec.command;
+    } else {
+      command.focus();
+      toast(t('上轮记录未保存命令文本，请直接输入新命令', 'Previous record did not store command text'), 'amber');
+      return;
+    }
+    syncMode();
+    if (!name.value.trim() && prev.name) name.value = prev.name;
+    if (!packages.value.trim() && pSpec.packages?.length) packages.value = pSpec.packages.join(', ');
+    if (!requirements.value.trim() && pSpec.requirementsPath) requirements.value = pSpec.requirementsPath;
+    if (pSpec.uploadPaths?.length) uploads.resetWith(pSpec.uploadPaths);
+    if (pSpec.downloadPaths?.length || prev.downloadPaths?.length) {
+      downloads.resetWith(pSpec.downloadPaths || prev.downloadPaths);
+    }
+    if (pSpec.packages?.length || pSpec.requirementsPath || pSpec.uploadPaths?.length || pSpec.downloadPaths?.length) {
+      syncDetails.open = true;
+    }
+    toast(t('已载入上轮命令配置', 'Loaded previous run command'));
+  }, 'ghost wb-load-prev');
+
+  const syncTarget = () => {
+    allocationBox.hidden = allocationBox.disabled = !!target.value;
+    loadPrevBtn.hidden = !findLastRunForTarget();
+  };
+  target.onchange = syncTarget;
+  syncTarget();
+
+  const entryHeader = box('between wb-entry-head',
+    el('span', { class: 'wb-field-title' }, t('执行入口', 'Command / script')),
+    row(loadPrevBtn, mode));
+
   const form = box('stack wb-form',
-    policyNote,
-    field(t('任务名称', 'Job name'), name), field(t('目标计算实例', 'Target runtime'), target), allocationBox,
-    uploads.node,
-    field(t('依赖包 (uv / pip)', 'Packages (uv / pip)'), packages), field('requirements.txt', requirements),
-    field(t('训练入口', 'Entry point'), mode), command, script,
-    field(t('预计时长（分钟）', 'Estimated minutes'), estimate),
-    downloads.node, onFailure, autoStop);
-  drawer(presetJob?.status ? t('修复 / 复跑训练任务', 'Fix & re-run training job') : t('新建全自动训练任务', 'New automated training job'),
-    form, t('提交训练任务', 'Submit training job'), async () => {
+    modeBar,
+    box('fields',
+      field(t('目标算力实例', 'Target runtime'), target),
+      field(t('任务名称', 'Job name'), name)),
+    allocationBox,
+    box('wb-entry-group stack', entryHeader, command, script),
+    syncDetails,
+    autoStop);
+
+  drawer(t('提交后台训练任务', 'Submit training job'),
+    form, t('提交运行', 'Run job'), async () => {
       const entry = mode.value === 'script' ? script.value.trim() : command.value.trim();
-      if (!entry) throw Error(t('请填写训练入口', 'Provide a command or script'));
+      if (!entry) throw Error(t('请填写执行命令或脚本路径', 'Provide a command or script path'));
       if (!estimate.checkValidity()) throw Error(t('预计时长必须是正整数', 'Estimated minutes must be a positive integer'));
+      if (target.value) {
+        if (!session(target.value)) throw Error(t('实例已离线，请重新选择', 'Runtime no longer online'));
+        if (isSessionBusyNow(target.value)) {
+          throw Error(t('该实例当前已有运行中任务，请先等待完成或中断当前命令', 'Runtime already has an active command running'));
+        }
+      }
+      const prev = findLastRunForTarget();
+      const prevSpec = prev?.spec || spec;
       const job = {
         ...(target.value ? { sessionId: target.value } : { ...allocation.read(), reuse: false }),
         name: name.value.trim() || undefined,
         [mode.value === 'script' ? 'scriptPath' : 'command']: entry,
-        ...(spec.args?.length && mode.value === 'script' ? { args: spec.args } : {}),
-        ...(spec.cwd ? { cwd: spec.cwd } : {}),
+        ...(prevSpec.args?.length && mode.value === 'script' && entry === prevSpec.scriptPath ? { args: prevSpec.args } : {}),
+        ...(prevSpec.cwd ? { cwd: prevSpec.cwd } : {}),
         requirementsPath: requirements.value.trim() || undefined,
         packages: packages.value.split(/[,\s，]+/).filter(Boolean),
         estimatedMinutes: estimate.value ? Number(estimate.value) : undefined,
-        uploadPaths: uploads.read(), downloadPaths: downloads.read(),
-        autoStop: checked(autoStop), stopOnFailure: false, downloadOnFailure: checked(onFailure),
+        uploadPaths: uploads.read(),
+        downloadPaths: downloads.read(),
+        autoStop: checked(autoStop),
+        stopOnFailure: false,
+        downloadOnFailure: checked(onFailure),
       };
       if (job.sessionId) {
-        if (!session(job.sessionId)) throw Error(t('实例已释放，请重新选择', 'Runtime no longer available'));
+        if (!session(job.sessionId)) throw Error(t('实例已离线，请重新选择', 'Runtime no longer online'));
       } else {
         if (!state.data.accounts.some(a => !a.frozen && (a.isActive || job.multiAccountRace))) {
-          throw Error(t('请先选择可用账号', 'Select an available account first'));
+          throw Error(t('请先连接并选择可用账号', 'Select an available account first'));
         }
-        if (!await confirmAction(t('提交训练并按回退队列启动计费实例：', 'Submit training and start billed compute: ') +
-          job.specs.join(' → ') + '?')) return false;
+        if (!await confirmAction(t('提交任务并按队列申请计费实例：', 'Submit job and allocate billed compute: ') +
+          job.specs.map(specLabel).join(' → ') + '?')) return false;
       }
       await mutate('jobs/submit', job);
       if (state.tab !== 'jobs') state.navigate?.('jobs');
-      toast(t('已提交训练任务', 'Job submitted'));
+      toast(t('任务已启动', 'Job started'));
     });
 }
+
+/* ==========================================================================
+ * Loss Chart, Phase Track, Structured Log Viewer & Workflow Cards
+ * ========================================================================== */
 
 function svg(name, attrs) {
   const node = document.createElementNS('http://www.w3.org/2000/svg', name);
@@ -183,19 +630,19 @@ function svg(name, attrs) {
 }
 
 function lossChart(history) {
-  const points = history.filter(p => Number.isFinite(p.loss));
+  const points = (history || []).filter(p => Number.isFinite(p.loss));
   if (!points.length) return null;
   const values = points.flatMap(p => [p.loss, p.valLoss]).filter(Number.isFinite);
   const low = Math.min(...values), high = Math.max(...values);
   const x = i => points.length > 1 ? 5 + (i / (points.length - 1)) * 390 : 200;
-  const y = n => high === low ? 54 : 99 - (n - low) / (high - low) * 90;
-  const plot = svg('svg', { viewBox: '0 0 400 108', preserveAspectRatio: 'none', role: 'img',
+  const plot = svg('svg', { viewBox: '0 0 400 78', preserveAspectRatio: 'none', role: 'img',
     'aria-label': t('训练损失曲线', 'Training loss curve'), tabindex: 0 });
-  for (const line of [9, 39, 69, 99]) {
+  for (const line of [10, 40, 70]) {
     plot.append(svg('line', { x1: 0, x2: 400, y1: line, y2: line, stroke: 'var(--cb-line)', 'stroke-dasharray': '4 4' }));
   }
+  const yMapped = n => high === low ? 40 : 70 - (n - low) / (high - low) * 60;
   function series(key, color) {
-    const coords = points.map((p, i) => Number.isFinite(p[key]) ? [x(i), y(p[key])] : null).filter(Boolean);
+    const coords = points.map((p, i) => Number.isFinite(p[key]) ? [x(i), yMapped(p[key])] : null).filter(Boolean);
     if (!coords.length) return;
     plot.append(svg('polyline', { points: coords.join(' '), fill: 'none', stroke: color, 'stroke-width': 2,
       'stroke-linejoin': 'round', 'vector-effect': 'non-scaling-stroke' }),
@@ -203,10 +650,10 @@ function lossChart(history) {
       fill: color, stroke: color, 'stroke-width': 5, 'vector-effect': 'non-scaling-stroke' }));
   }
   series('loss', 'var(--cb-blue)');
-  series('valLoss', 'var(--cb-green)');
-  const guide = svg('line', { y1: 1, y2: 107, stroke: 'var(--cb-muted)', 'stroke-dasharray': '3 3', opacity: 0 });
+  series('valLoss', 'var(--cb-green-dot)');
+  const guide = svg('line', { y1: 1, y2: 77, stroke: 'var(--cb-muted)', 'stroke-dasharray': '3 3', opacity: 0 });
   const dot = svg('circle', { r: 0.2, fill: 'var(--cb-blue)', stroke: 'var(--cb-blue)', opacity: 0,
-    'stroke-width': 8, 'vector-effect': 'non-scaling-stroke' });
+    'stroke-width': 7, 'vector-effect': 'non-scaling-stroke' });
   plot.append(guide, dot);
   const detail = box('wb-inspect mono small');
   const min = Math.min(...points.map(p => p.loss));
@@ -219,14 +666,14 @@ function lossChart(history) {
     guide.setAttribute('x1', x(cursor));
     guide.setAttribute('x2', x(cursor));
     dot.setAttribute('cx', x(cursor));
-    dot.setAttribute('cy', y(p.loss));
+    dot.setAttribute('cy', yMapped(p.loss));
     guide.setAttribute('opacity', '1');
     dot.setAttribute('opacity', '1');
   }
   function reset() {
     guide.setAttribute('opacity', '0');
     dot.setAttribute('opacity', '0');
-    detail.textContent = t('最低 ', 'Min ') + digits(min) + ' · ' + t('最新 ', 'Latest ') + digits(points.at(-1).loss);
+    detail.textContent = t('最低 ', 'Min ') + digits(min) + ' · ' + t('最新 ', 'Last ') + digits(points.at(-1).loss);
   }
   plot.onpointermove = e => {
     const rect = plot.getBoundingClientRect();
@@ -240,499 +687,1135 @@ function lossChart(history) {
   plot.onpointerleave = plot.onblur = reset;
   plot.onfocus = () => inspect(cursor);
   reset();
-  return box('wb-chart', head(row(el('span', { class: 'wb-train' }, 'Loss'),
-    points.some(p => p.valLoss != null) ? el('span', { class: 'wb-val' }, 'Val loss') : null), detail),
-    plot, head(note('Step ' + points[0].step), note(points.length > 1 ? points.at(-1).step : '')));
+  return box('chart-box wb-chart', head(row(el('span', { class: 'wb-train' }, 'Loss'),
+    points.some(p => p.valLoss != null) ? el('span', { class: 'wb-val' }, 'Val') : null), detail),
+    plot);
 }
 
-const openLogs = new Map();
+const logViewStates = new Map();
+const pendingViewportMounts = new Set();
+const pendingDropdownMounts = new Map();
+const dropdownScrollTops = new Map();
 const selectedRuns = new Map();
 const seenRunCounts = new Map();
-let openRunMenuKey = null;
-let runMenuListenerBound = false;
-let jobFilter = 'all';
+const expandedArchives = new Set();
+let openDropdownGroupKey = null;
+let dropdownListenersBound = false;
+
+function closeOpenDropdownDom() {
+  if (!openDropdownGroupKey) return;
+  openDropdownGroupKey = null;
+  if (typeof document === 'undefined') return;
+  for (const wrap of document.querySelectorAll?.('.run-selector-wrap.open') || []) {
+    wrap.classList.remove('open');
+    const trig = wrap.querySelector?.('.run-trigger');
+    if (trig) trig.setAttribute('aria-expanded', 'false');
+    wrap.querySelector?.('.run-dropdown')?.remove();
+    wrap.closest?.('.has-open-dd')?.classList.remove('has-open-dd');
+  }
+}
+
+function ensureDropdownListeners() {
+  if (dropdownListenersBound || typeof document === 'undefined') return;
+  dropdownListenersBound = true;
+  document.addEventListener('pointerdown', e => {
+    if (!openDropdownGroupKey) return;
+    const hitWrap = e.target?.closest?.('.run-selector-wrap');
+    if (hitWrap && hitWrap.dataset?.groupKey === openDropdownGroupKey) return;
+    closeOpenDropdownDom();
+  });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && openDropdownGroupKey) {
+      closeOpenDropdownDom();
+    }
+  });
+}
 
 const trainOkPullFailed = job =>
   job?.status === 'failed' && job?.exitCode === 0 && Boolean(job?.downloadError);
 
-function ensureRunMenuListeners() {
-  if (runMenuListenerBound || typeof document === 'undefined') return;
-  runMenuListenerBound = true;
-  document.addEventListener('pointerdown', e => {
-    if (!openRunMenuKey) return;
-    if (e.target?.closest?.('.wb-run-dropdown')) return;
-    openRunMenuKey = null;
-    render();
-  });
-  document.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && openRunMenuKey) {
-      openRunMenuKey = null;
+export function flushWorkbenchMount() {
+  for (const [gKey, listEl] of pendingDropdownMounts) {
+    if (listEl && listEl.isConnected && dropdownScrollTops.has(gKey)) {
+      listEl.scrollTop = dropdownScrollTops.get(gKey) || 0;
+    }
+  }
+  pendingDropdownMounts.clear();
+
+  for (const vs of pendingViewportMounts) {
+    const vp = vs.viewportEl;
+    if (vp && vp.isConnected) {
+      if (vs.pendingJumpLine != null) {
+        let targetRow = vp.querySelector(`[data-line="${vs.pendingJumpLine}"]`);
+        if (!targetRow && vs.highlightedText) {
+          targetRow = [...(vp.children || [])].find(r => r.dataset?.lineText === vs.highlightedText) || null;
+        }
+        vs.pendingJumpLine = null;
+        if (targetRow) {
+          const rowOffset = Number(targetRow.offsetTop) || 0;
+          const vpOffset = Number(vp.offsetTop) || 0;
+          const vpH = Number(vp.clientHeight) || 0;
+          const rowH = Number(targetRow.clientHeight) || 18;
+          const relTop = targetRow.offsetParent === vp ? rowOffset : Math.max(0, rowOffset - vpOffset);
+          vp.scrollTop = Math.max(0, Math.round(relTop - Math.max(0, (vpH - rowH) / 2)));
+          vs.scrollTop = vp.scrollTop;
+        }
+      } else if (vs.pinnedBottom) {
+        vp.scrollTop = vp.scrollHeight || 0;
+        vs.scrollTop = vp.scrollTop;
+      } else {
+        vp.scrollTop = vs.scrollTop || 0;
+      }
+    }
+    vs.restoringScroll = false;
+  }
+  pendingViewportMounts.clear();
+}
+
+function getLogViewState(job, isLive) {
+  let st = logViewStates.get(job.id);
+  if (!st) {
+    const autoOpen = Boolean(isLive && (!finished(job) || job.status === 'failed') && (job.logTail || job.error));
+    st = {
+      open: autoOpen,
+      filter: 'compact',
+      wrap: true,
+      pinnedBottom: true,
+      scrollTop: 0,
+      pendingJumpLine: null,
+      highlightedLine: null,
+      highlightedText: '',
+      expandedFolds: new Set(),
+      viewportEl: null,
+      contentSig: '',
+      restoringScroll: false,
+    };
+    logViewStates.set(job.id, st);
+  }
+  return st;
+}
+
+function jumpToJobError(job, isLive, parsed) {
+  const viewState = getLogViewState(job, isLive);
+  viewState.open = true;
+  if (parsed.issueCount > 0) viewState.filter = 'issues';
+  const targetNum = parsed.primaryErrorLine || (parsed.lines.at(-1)?.num ?? null);
+  const targetObj = targetNum ? parsed.lines.find(l => l.num === targetNum) : null;
+  viewState.highlightedLine = targetNum;
+  viewState.highlightedText = targetObj?.text || '';
+  viewState.pendingJumpLine = targetNum;
+  viewState.pinnedBottom = !targetNum;
+  render();
+}
+
+function renderExitBanner(job, isLive, parsed) {
+  const jobPullAbort = trainOkPullFailed(job);
+  const showExitStrip = job.status === 'failed' && Boolean(parsed.headline || job.error || job.downloadError);
+  if (!showExitStrip) return null;
+  const exitLabel = jobPullAbort
+    ? t('产物同步中断', 'Sync interrupted')
+    : (job.exitCode != null ? `Exit ${job.exitCode}` : t('异常退出', 'Exited'));
+  const exitHeadline = jobPullAbort
+    ? (job.downloadError || parsed.headline)
+    : (parsed.headline || job.error || '');
+
+  return el('button', {
+    type: 'button',
+    class: 'exit-banner wb-exit-strip' + (jobPullAbort ? ' is-soft' : ''),
+    title: t('点击展开日志并在容器内部定位到异常位置', 'Click to expand log and locate error'),
+    onclick: () => jumpToJobError(job, isLive, parsed),
+  },
+    icon('circle-alert', 14),
+    el('span', { class: 'exit-code-tag wb-exit-code mono' }, exitLabel),
+    el('span', { class: 'exit-msg wb-exit-msg mono' }, exitHeadline),
+    el('span', { class: 'wb-exit-jump' }, t('定位', 'Locate'), icon('chevron-down', 12)));
+}
+
+function structuredLogViewer(job, isLive, preParsed = null) {
+  const raw = job.logTail || '';
+  const parsed = preParsed || parseStructuredLog(raw, job.error || job.connectionError || '');
+  const viewState = getLogViewState(job, isLive);
+
+  // Keep highlightedLine synchronized if 32KB sliding window shifted line numbers
+  if (viewState.highlightedText) {
+    const currentLine = parsed.lines.find(l => l.num === viewState.highlightedLine && l.text === viewState.highlightedText)
+      || [...parsed.lines].reverse().find(l => l.text === viewState.highlightedText);
+    viewState.highlightedLine = currentLine ? currentLine.num : null;
+  }
+
+  if (viewState.filter === 'issues' && parsed.issueCount === 0) viewState.filter = 'compact';
+
+  const activeItems = viewState.filter === 'full'
+    ? parsed.lines.map(line => ({ type: 'line', line, repeatCount: line.overwrites || 0 }))
+    : viewState.filter === 'issues'
+      ? parsed.issueItems
+      : parsed.compactItems;
+
+  const plainCopyText = () => {
+    const out = [];
+    for (const item of activeItems) {
+      if (item.type === 'line') out.push(item.line.text);
+      else if (item.type === 'fold' && viewState.expandedFolds.has(item.foldId)) {
+        for (const l of item.lines) out.push(l.text);
+      }
+    }
+    return out.length ? out.join('\n') : (raw || job.error || '');
+  };
+
+  let viewport = null;
+  if (viewState.open) {
+    if (!viewState.viewportEl) {
+      const vp = box('wb-log-viewport mono');
+      vp.onscroll = () => {
+        if (!vp.isConnected || viewState.restoringScroll) return;
+        const atBottom = vp.scrollTop + vp.clientHeight >= vp.scrollHeight - 10;
+        viewState.pinnedBottom = atBottom;
+        viewState.scrollTop = vp.scrollTop;
+      };
+      viewState.viewportEl = vp;
+      viewState.contentSig = '';
+    }
+    viewport = viewState.viewportEl;
+    viewState.restoringScroll = true;
+    viewport.className = 'wb-log-viewport mono ' + (viewState.wrap ? 'is-wrap' : 'is-nowrap');
+
+    const foldsSig = [...viewState.expandedFolds].sort().join('\x1f');
+    const nextSig = [
+      state.lang, finished(job) ? '1' : '0', viewState.filter, viewState.wrap ? 'w' : 'n',
+      foldsSig, viewState.highlightedLine ?? '', raw.length,
+      raw.slice(0, 64), raw.slice(-128), job.error || '',
+    ].join('\x1e');
+
+    if (viewState.contentSig !== nextSig) {
+      viewState.contentSig = nextSig;
+      const rows = [];
+      for (const item of activeItems) {
+        if (item.type === 'gap') {
+          rows.push(box('wb-log-gap', `⋯ ${t(`省略 ${item.skipped} 行正常输出`, `${item.skipped} normal lines omitted`)} ⋯`));
+          continue;
+        }
+        if (item.type === 'fold') {
+          const foldOpen = viewState.expandedFolds.has(item.foldId);
+          rows.push(el('button', {
+            type: 'button',
+            class: 'wb-log-fold',
+            onclick: () => {
+              if (foldOpen) viewState.expandedFolds.delete(item.foldId);
+              else viewState.expandedFolds.add(item.foldId);
+              render();
+            },
+          },
+            icon(foldOpen ? 'chevron-down' : 'chevron-right', 12),
+            foldOpen
+              ? t(`收起 ${item.count} 行依赖安装日志`, `Hide ${item.count} package install lines`)
+              : t(`已折叠 ${item.count} 行依赖安装日志`, `Collapsed ${item.count} package install lines`)));
+          if (foldOpen) {
+            for (const l of item.lines) {
+              rows.push(renderLogRow(l, l.overwrites || 0, viewState));
+            }
+          }
+          continue;
+        }
+        rows.push(renderLogRow(item.line, item.repeatCount, viewState));
+      }
+      viewport.replaceChildren(
+        ...(rows.length
+          ? rows
+          : [box('wb-log-empty muted', !finished(job) ? t('等待进程输出…', 'Waiting for output…') : t('无日志输出', 'No log output'))]),
+      );
+    }
+    pendingViewportMounts.add(viewState);
+  }
+
+  const filterPill = (id, label, isAlert = false) => el('button', {
+    type: 'button',
+    class: 'wb-log-pill' + (viewState.filter === id ? ' active' : '') + (isAlert && viewState.filter !== id ? ' is-alert' : ''),
+    onclick: () => {
+      viewState.filter = id;
+      viewState.highlightedLine = null;
+      viewState.highlightedText = '';
+      viewState.pinnedBottom = id !== 'issues';
       render();
-    }
-  });
+    },
+  }, label);
+
+  const toolbar = box('wb-log-bar between',
+    el('button', {
+      type: 'button',
+      class: 'wb-log-toggle row',
+      'aria-expanded': String(viewState.open),
+      onclick: () => {
+        viewState.open = !viewState.open;
+        render();
+      },
+    },
+      icon(viewState.open ? 'chevron-down' : 'chevron-right', 13),
+      el('span', { class: 'mono wb-log-title' }, 'train.log'),
+      el('span', { class: 'wb-log-count' }, parsed.lines.length + t(' 行', ' lines')),
+      parsed.errorBlockCount > 0 && el('span', { class: 'wb-log-err-badge' },
+        parsed.errorBlockCount + t(' 处异常', parsed.errorBlockCount > 1 ? ' errors' : ' error'))),
+    viewState.open && row(
+      box('wb-log-tabs',
+        filterPill('compact', t('精简', 'Compact')),
+        parsed.issueCount > 0 && filterPill('issues', `${t('异常', 'Issues')} (${parsed.issueCount})`, true),
+        filterPill('full', t('全量', 'Full'))),
+      box('wb-log-tools',
+        el('button', {
+          type: 'button',
+          class: 'wb-log-mini' + (viewState.wrap ? ' active' : ''),
+          title: t('切换自动换行', 'Toggle line wrap'),
+          onclick: () => { viewState.wrap = !viewState.wrap; render(); },
+        }, t('换行', 'Wrap')),
+        el('button', {
+          type: 'button',
+          class: 'wb-log-mini',
+          title: t('跳至最新底部输出', 'Jump to bottom'),
+          onclick: () => {
+            viewState.pinnedBottom = true;
+            viewState.highlightedLine = null;
+            viewState.highlightedText = '';
+            if (viewport) {
+              viewState.restoringScroll = true;
+              viewport.scrollTop = viewport.scrollHeight;
+              viewState.scrollTop = viewport.scrollTop;
+              viewState.restoringScroll = false;
+            }
+          },
+        }, icon('arrow-down', 12)),
+        el('button', {
+          type: 'button',
+          class: 'wb-log-mini',
+          title: t('复制当前日志（不含行号）', 'Copy clean log without line numbers'),
+          onclick: () => copy(plainCopyText()),
+        }, icon('copy', 12)))));
+
+  return box('log-card wb-log-viewer' + (viewState.open ? ' open' : ''), toolbar, viewport);
 }
 
-async function sendFailureToAgent(job, live) {
-  const text = job.logTail || job.error || '';
-  const hw = job.hardware?.gpuName || job.accelerator || live?.accelerator || 'GPU';
-  const retentionLine = live
-    ? t(
-        `\n[重要] 已抢到的实例仍在线保留中（sessionId: ${live.id}，硬件: ${hw}）。严禁销毁实例或重新抢卡！请直接复用该 sessionId 在线调试、修复代码或补装依赖后复跑训练。\n`,
-        `\n[IMPORTANT] Acquired runtime is STILL ONLINE and retained for debugging (sessionId: ${live.id}, hardware: ${hw}). DO NOT stop this runtime or snipe a new one! Debug/fix in place and re-run using this sessionId.\n`,
-      )
-    : '\n';
-  const message = t('请诊断并修复这次 Colab 训练失败：', 'Please diagnose and fix this Colab training failure: ') +
-    (job.name || job.id) + ' (' + job.id + ')' + retentionLine +
-    (job.error ? t('错误摘要：', 'Error: ') + job.error + '\n' : '') + text.slice(-6000);
-  if (!window.sidecar?.conversationId || !window.sidecar.agent?.sendMessage) return copy(message);
-  await window.sidecar.agent.sendMessage(message);
-  toast(t('已发送至当前对话', 'Sent to conversation'));
+function renderLogRow(line, repeatCount, viewState) {
+  const focused = viewState.highlightedLine === line.num;
+  return el('div', {
+    class: `wb-log-row wb-line-${line.kind}${focused ? ' is-focused' : ''}`,
+    dataset: { line: String(line.num), lineText: line.text },
+  },
+    el('span', { class: 'wb-ln', 'aria-hidden': 'true' }, String(line.num)),
+    el('span', { class: 'wb-lt' }, line.text),
+    repeatCount > 0 && el('span', { class: 'wb-log-repeat', 'aria-hidden': 'true',
+      title: t(`原地刷新覆写 ${repeatCount} 次`, `In-place refreshed ${repeatCount} times`) }, `(↻${repeatCount})`));
 }
 
-function jobLog(job, live) {
-  const text = job.logTail || job.error || '';
-  const defaultOpen = openLogs.has(job.id) || Boolean(live && job.status === 'failed' && text);
-  const log = el('pre', { class: 'wb-log mono' }, text || t('暂无日志输出', 'No log output'));
-  const details = el('details', { class: 'wb-logs', open: defaultOpen },
-    el('summary', {}, 'train.log'), log);
-  function restoreScroll() {
-    if (!details.open || !details.isConnected) return;
-    log.scrollTop = openLogs.get(job.id) ?? log.scrollHeight;
+export function splitGpuTitle(rawName, accelerator, vramTotalMb, highMem = false) {
+  const DEFAULT_VRAM = {
+    H100: '80 GB', A100_80G: '80 GB', G4: '96 GB', A100_40G: '40 GB',
+    V6E1: '32 GB', L4: '24 GB', T4: '16 GB', V5E1: '16 GB', CPU: '',
+  };
+  const hasAccInput = accelerator != null && String(accelerator).trim() !== '';
+  const normAcc = hasAccInput ? normalizeSpecToken(accelerator) : '';
+  const trailingMatch = /^(.*?)\s*·\s*(\d+\s*GB)\s*$/i.exec(String(rawName || '').trim());
+  let base = trailingMatch ? trailingMatch[1].trim() : String(rawName || '').trim();
+
+  if (!base && normAcc === 'CPU') {
+    const badge = highMem ? 'High-RAM' : 'x86_64';
+    const fullTitle = 'Colab CPU VM · ' + badge;
+    return {
+      primary: 'Colab CPU VM',
+      shortName: 'Colab CPU VM',
+      vram: badge,
+      vramBadge: badge,
+      edition: highMem ? 'x86_64' : '',
+      fullTitle,
+    };
   }
-  details.ontoggle = () => {
-    if (!details.isConnected) return;
-    if (details.open) {
-      if (!openLogs.has(job.id)) openLogs.set(job.id, null);
-      restoreScroll();
-    } else openLogs.delete(job.id);
-  };
-  if (details.open) requestAnimationFrame(restoreScroll);
-  log.onscroll = () => {
-    if (details.open && details.isConnected) {
-      const pinned = log.scrollTop + log.clientHeight >= log.scrollHeight - 4;
-      openLogs.set(job.id, pinned ? null : log.scrollTop);
+
+  let vram = Number.isFinite(vramTotalMb) && vramTotalMb > 0
+    ? Math.round(vramTotalMb / 1024) + ' GB'
+    : (trailingMatch ? trailingMatch[2].replace(/\s+/g, ' ').toUpperCase() : '');
+
+  if (!vram && base) {
+    const emb = /(?:^|[\s-])(\d+)\s*GB\b/i.exec(base);
+    if (emb) vram = emb[1] + ' GB';
+  }
+  if (!vram && normAcc) {
+    if (normAcc === 'A100') vram = highMem ? '80 GB' : '40 GB';
+    else vram = DEFAULT_VRAM[normAcc] || '';
+  }
+
+  let primary = '';
+  let edition = '';
+
+  if (base) {
+    const edMatch = /\s+(Server Edition|Workstation Edition|Max-Q Design)\b/i.exec(base);
+    if (edMatch) {
+      edition = edMatch[1];
+      const stripped = base.replace(edMatch[0], '').trim();
+      primary = stripped.replace(/[- ]\d+\s*GB\b/i, '').trim() || stripped;
+    } else if (/^NVIDIA\s+A100[- ]SXM4(?:[- ]\d+\s*GB)?$/i.test(base)) {
+      primary = 'NVIDIA A100';
+      edition = 'SXM4';
+    } else if (/^NVIDIA\s+H100\s+\d+\s*GB\s+HBM3$/i.test(base)) {
+      primary = 'NVIDIA H100';
+      edition = 'HBM3';
+    } else {
+      primary = base.replace(/[- ]\d+\s*GB\b/i, '').trim() || base;
     }
-  };
-  return box('wb-log-section', details,
-    box('wb-log-actions', tool(t('复制日志', 'Copy log'), 'copy', () => copy(text)),
-      job.status === 'failed' ? tool(t('发送日志到会话让 Agent 修复', 'Send log to Agent to fix'), 'send', () => sendFailureToAgent(job, live)) : null));
+  } else {
+    if (!normAcc) {
+      primary = t('正在申请算力实例', 'Allocating compute');
+    } else if (normAcc === 'G4') {
+      primary = 'NVIDIA RTX PRO 6000 Blackwell';
+      edition = 'Server Edition';
+    } else if (normAcc === 'V6E1') {
+      primary = 'Google TPU v6e-1';
+      edition = 'Trillium';
+    } else if (normAcc === 'V5E1') {
+      primary = 'Google TPU v5e-1';
+      edition = 'Cloud TPU';
+    } else if (normAcc === 'H100') {
+      primary = 'NVIDIA H100';
+      edition = 'HBM3';
+    } else if (normAcc.startsWith('A100')) {
+      primary = 'NVIDIA A100';
+      edition = 'SXM4';
+    } else {
+      primary = 'NVIDIA ' + specLabel(normAcc);
+    }
+  }
+
+  const baseFull = base || [primary, edition].filter(Boolean).join(' ');
+  const hasVramInBase = Boolean(vram && /\b\d+\s*GB\b/i.test(baseFull));
+  const fullTitle = [baseFull, vram && !hasVramInBase ? vram : ''].filter(Boolean).join(' · ');
+  return { primary, shortName: primary, vram, vramBadge: vram, edition, fullTitle };
 }
 
-function statusText(status) {
-  const labels = {
-    queued: ['排队中', 'Queued'], acquiring: ['抢卡中', 'Acquiring'], preparing: ['准备环境', 'Preparing'],
-    running: ['训练中', 'Training'], downloading: ['拉取产物', 'Downloading'], stopping: ['释放中', 'Stopping'],
-    completed: ['已完成', 'Completed'], failed: ['失败', 'Failed'], cancelled: ['已中断', 'Interrupted'],
-    retained: ['已保留调试', 'Kept for debug'], skipped: ['已跳过', 'Skipped'], pending: ['待执行', 'Pending'],
-  };
-  return labels[status] ? t(...labels[status]) : status;
+function shortBootStamp(ts) {
+  if (!Number.isFinite(ts)) return '';
+  const d = new Date(ts), p = n => String(n).padStart(2, '0');
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
-function stepsList(steps, now, job, live) {
-  const names = {
-    acquire: t('获取实例', 'Acquire runtime'),
-    prepare: t('环境准备', 'Prepare environment'),
-    train: t('执行训练', 'Run training'),
-    download: t('拉取产物', 'Pull artifacts'),
-    stop: t('成功后释放', 'Release on success'),
-  };
-  return box('wb-steps', steps.map(step => {
-    const isRetainedStop = step.name === 'stop' && (
-      step.status === 'retained' ||
-      (live && (job.status === 'failed' || job.status === 'cancelled') && step.status !== 'completed')
-    );
-    const effectiveStatus = isRetainedStop ? 'retained' : step.status;
-    const stepLabel = step.name === 'stop'
-      ? (isRetainedStop
-          ? t('实例保护', 'Runtime lock')
-          : step.status === 'completed'
-            ? t('释放实例', 'Release runtime')
-            : t('成功后释放', 'Release on success'))
-      : (names[step.name] || step.name);
-    const glyph = {
-      completed: 'check', failed: 'x', running: 'activity',
-      cancelled: 'x', retained: 'shield-check',
-    }[effectiveStatus] || 'clock-3';
-    return box('wb-step wb-' + effectiveStatus, icon(glyph, 14), el('span', {}, stepLabel),
-      el('span', { class: 'small' }, statusText(effectiveStatus)),
-      note(step.startedAt ? duration(((step.endedAt || now) - step.startedAt) / 1000) : '–'));
-  }));
+function instanceBurnRate(live, latestRun) {
+  const acctId = live?.accountId || latestRun?.accountId;
+  const acct = account(acctId);
+  const rawAcc = live ? (live.accelerator || 'CPU') : (latestRun?.accelerator || (latestRun?.sessionId || latestRun?.endpoint ? 'CPU' : ''));
+  const acc = rawAcc ? normalizeSpecToken(rawAcc) : '';
+  const hm = Boolean(live?.highMem || (live?.hardware?.vramTotalMb >= 70000));
+  const acctVmCount = acctId
+    ? (state.data.sessions || []).filter(x => x.accountId === acctId).length +
+      (state.data.watchdogStatus?.orphans || []).filter(o => o.accountId === acctId &&
+        !(state.data.sessions || []).some(x => x.accountId === acctId && x.endpoint === o.endpoint)).length
+    : 0;
+  if (live && Number(acct?.lastCcu?.assignmentsCount) === 1 && acctVmCount <= 1 &&
+      Number(acct.lastCcu.consumptionRateHourly) > 0) {
+    return Number(acct.lastCcu.consumptionRateHourly);
+  }
+  return acc ? rate(acc, hm) : 0;
 }
 
-function telemetryChips(hw, running) {
-  if (!hw) return null;
+function phaseCrumbs(job, runIdx, now) {
+  const steps = job.steps || [];
+  if (!steps.length) return null;
+  const findStep = name => steps.find(s => s.name === name);
+  const stepDur = step => step?.startedAt ? compactPhaseDur(((step.endedAt || now) - step.startedAt) / 1000) : '';
+
+  const acq = findStep('acquire');
+  const prep = findStep('prepare');
+  const trn = findStep('train');
+  const dl = findStep('download');
+  const acqSec = acq?.startedAt ? ((acq.endedAt || now) - acq.startedAt) / 1000 : 0;
+  const isReused = Boolean(job.reusedSession) || runIdx > 0 || (acq?.status === 'completed' && acqSec <= 1.2);
+
   const items = [];
-  if (running && Number.isFinite(hw.gpuUtilPct)) items.push(pill('GPU ' + hw.gpuUtilPct + '%', hw.gpuUtilPct >= 70 ? 'green' : 'blue'));
-  if (Number.isFinite(hw.vramTotalMb) && hw.vramTotalMb > 0) {
-    const totalGb = (hw.vramTotalMb / 1024).toFixed(0);
-    const label = Number.isFinite(hw.vramUsedMb) && running
-      ? t('显存 ', 'VRAM ') + (hw.vramUsedMb / 1024).toFixed(1) + '/' + totalGb + ' GB'
-      : totalGb + ' GB VRAM';
-    items.push(pill(label, ''));
-  }
-  if (running && Number.isFinite(hw.ramUsedMb) && Number.isFinite(hw.ramTotalMb) && hw.ramTotalMb > 0) {
-    items.push(pill('RAM ' + (hw.ramUsedMb / 1024).toFixed(0) + '/' + (hw.ramTotalMb / 1024).toFixed(0) + ' GB', ''));
-  }
-  if (running && Number.isFinite(hw.gpuTempC)) items.push(pill(hw.gpuTempC + '°C', ''));
-  return items.length ? row(...items) : null;
-}
-
-function debugPanel(job, live, hardware) {
-  if (job.status !== 'failed' && job.status !== 'cancelled') return null;
-  if (live) {
-    return box('wb-debug-card wb-debug-live',
-      head(
-        row(icon('shield-check', 15), el('strong', {}, t('实例已锁定保留 · 免重新抢卡', 'GPU Retained · Ready for Debug'))),
-        pill(hardware || live.accelerator || 'GPU', 'green'),
-      ),
-      el('p', { class: 'small' }, t(
-        '该实例当前仍在线且处于保活保护中。您可以直接进入终端排错、让 Agent 修改代码/依赖，或基于原配置直接在此实例复跑。',
-        'This runtime remains online under keepalive protection. Debug in console, ask the Agent to patch code/packages, or re-run directly on this GPU.',
-      )),
-      box('wb-debug-actions',
-        btn(t('让 Agent 修复并复跑', 'Ask Agent to fix & re-run'), 'bot', () => sendFailureToAgent(job, live), 'primary'),
-        btn(t('在此实例改参复跑', 'Re-run on this GPU'), 'rotate-cw', () => openTraining({ ...job, sessionId: live.id }), 'ghost'),
-        btn(t('进入终端调试', 'Debug in console'), 'square-terminal', () => state.navigate?.('console', live.id), 'ghost')));
-  }
-  return box('wb-debug-card',
-    row(
-      btn(t('发送报错给 Agent 修复', 'Ask Agent to diagnose'), 'bot', () => sendFailureToAgent(job, null), 'ghost'),
-      btn(t('复用配置新建任务', 'Clone & re-submit'), 'rotate-cw', () => openTraining(job), 'ghost')));
-}
-
-function groupJobsByMachine(rawJobs) {
-  const map = new Map();
-  for (const job of rawJobs) {
-    const key = job.sessionId ? 'session:' + job.sessionId : 'pending:' + job.id;
-    let entry = map.get(key);
-    if (!entry) {
-      entry = { key, sessionId: job.sessionId || null, runs: [] };
-      map.set(key, entry);
-    }
-    entry.runs.push(job);
-  }
-  const groups = [];
-  for (const entry of map.values()) {
-    entry.runs.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
-    const runs = entry.runs;
-    const activeRun = runs.find(r => !finished(r)) || null;
-    const latestRun = activeRun || runs[runs.length - 1];
-    const live = entry.sessionId ? session(entry.sessionId) : null;
-    const startCandidates = [
-      live?.createdAt,
-      ...runs.map(r => r.sessionCreatedAt),
-      ...runs.map(r => r.createdAt),
-    ].filter(Number.isFinite);
-    const startAt = startCandidates.length ? Math.min(...startCandidates) : latestRun.createdAt;
-    const stoppedRecord = [...runs].reverse().find(r => Number.isFinite(r.sessionStoppedAt));
-    const endAt = (live || activeRun)
-      ? null
-      : (stoppedRecord?.sessionStoppedAt ||
-         Math.max(...runs.map(r => r.endedAt || r.updatedAt || r.createdAt || 0)));
-    const verifiedStopped = !live && runs.some(r => r.stopResult?.verifiedClean);
-    const category = activeRun
-      ? 'active'
-      : latestRun.status === 'completed'
-        ? 'completed'
-        : 'debug';
-    const sortTs = Math.max(...runs.map(r => r.updatedAt || r.endedAt || r.createdAt || 0));
-    groups.push({
-      ...entry,
-      runs,
-      activeRun,
-      latestRun,
-      live,
-      startAt,
-      endAt,
-      verifiedStopped,
-      category,
-      sortTs,
+  if (isReused) {
+    items.push({ cls: 'ph-reused', text: '⚡ ' + t('复用在线卡', 'Reused GPU') });
+  } else if (acq) {
+    const d = stepDur(acq);
+    const prefix = acq.status === 'completed' ? '✓ ' : acq.status === 'running' ? '● ' : acq.status === 'failed' ? '× ' : '';
+    items.push({
+      cls: acq.status === 'completed' ? 'ph-done' : acq.status === 'running' ? 'ph-active' : acq.status === 'failed' ? 'ph-fail' : '',
+      text: `${prefix}${t('抢卡', 'Snipe')}${d ? ` (${d})` : ''}`,
     });
   }
-  groups.sort((a, b) =>
-    Number(Boolean(b.activeRun)) - Number(Boolean(a.activeRun)) ||
-    Number(Boolean(b.live)) - Number(Boolean(a.live)) ||
-    b.sortTs - a.sortTs);
-  return groups;
+
+  if (prep) {
+    const d = stepDur(prep);
+    const prefix = prep.status === 'completed' ? '✓ ' : prep.status === 'running' ? '● ' : prep.status === 'failed' ? '× ' : '';
+    items.push({
+      cls: prep.status === 'completed' ? 'ph-done' : prep.status === 'running' ? 'ph-active' : prep.status === 'failed' ? 'ph-fail' : '',
+      text: `${prefix}${t('环境', 'Env')}${d ? ` (${d})` : ''}`,
+    });
+  }
+
+  if (trn) {
+    const d = stepDur(trn);
+    let label, cls = '';
+    if (trn.status === 'running') {
+      cls = 'ph-active';
+      label = `● ${t('执行中', 'Running')}`;
+    } else if (trn.status === 'completed') {
+      cls = 'ph-done';
+      label = `✓ ${t('执行', 'Run')}${d ? ` (${d})` : ''}`;
+    } else if (trn.status === 'cancelled') {
+      label = `⏹ ${t('已中断', 'Stopped')}${d ? ` (${d})` : ''}`;
+    } else if (trn.status === 'failed') {
+      cls = 'ph-fail';
+      const codeStr = job.exitCode != null ? `Exit ${job.exitCode}` : t('异常退出', 'Exited');
+      label = `× ${codeStr}${d ? ` (${d})` : ''}`;
+    } else {
+      label = t('执行', 'Run');
+    }
+    items.push({ cls, text: label });
+  }
+
+  if (dl || job.downloadPaths?.length) {
+    const st = dl?.status || 'pending';
+    const d = stepDur(dl);
+    const prefix = st === 'completed' ? '✓ ' : st === 'running' ? '● ' : st === 'failed' ? '× ' : '';
+    items.push({
+      cls: st === 'completed' ? 'ph-done' : st === 'running' ? 'ph-active' : st === 'failed' ? 'ph-fail' : '',
+      text: `${prefix}${t('产物同步', 'Sync')}${d ? ` (${d})` : ''}`,
+    });
+  }
+
+  const nodes = [];
+  items.forEach((it, i) => {
+    if (i > 0) nodes.push(el('span', { class: 'ph-sep', 'aria-hidden': 'true' }, '›'));
+    nodes.push(el('span', { class: it.cls }, it.text));
+  });
+  return el('span', { class: 'phase-crumbs wb-phase-track' }, ...nodes);
+}
+
+function runSelectorDropdown(group, selectedJob, now) {
+  const { runs } = group;
+  if (!runs.length || !selectedJob) return null;
+  ensureDropdownListeners();
+
+  const selectedIdx = runs.indexOf(selectedJob);
+  const isOpen = openDropdownGroupKey === group.key;
+  const isActive = !finished(selectedJob);
+  const isFailed = selectedJob.status === 'failed';
+  const isCancelled = selectedJob.status === 'cancelled';
+
+  const dotColor = isFailed ? 'var(--cb-red)' : isCancelled ? 'var(--cb-muted)' : 'var(--cb-green-dot)';
+  const hintLabel = runs.length > 1 ? t('历史轮次', 'History') : t('共 1 轮', '1 run');
+
+  const trigger = el('button', {
+    type: 'button',
+    class: 'run-trigger wb-run-selector',
+    'aria-expanded': String(isOpen),
+    onclick: e => {
+      e.stopPropagation();
+      const currentlyOpen = openDropdownGroupKey === group.key;
+      openDropdownGroupKey = currentlyOpen ? null : group.key;
+      render();
+    },
+  },
+    box('run-trigger-left',
+      el('span', { class: 'dot' + (isActive ? ' pulse' : ''), style: { background: dotColor } }),
+      el('span', { class: 'run-seq-badge' }, t(`第 ${selectedIdx + 1}/${runs.length} 轮`, `Run ${selectedIdx + 1}/${runs.length}`)),
+      el('span', { class: 'run-name-text mono', title: selectedJob.name || selectedJob.id }, selectedJob.name || selectedJob.id)),
+    box('run-trigger-right',
+      el('span', { class: 'run-history-hint' }, hintLabel),
+      el('span', { class: 'chevron-icon' }, icon('chevron-down', 14))));
+
+  let dropdownNode = null;
+  if (isOpen) {
+    const listEl = box('run-dd-list',
+      ...[...runs].map((run, idx) => ({ run, num: idx + 1 })).reverse().map(({ run, num }) => {
+        const isSel = run.id === selectedJob.id;
+        const runActive = !finished(run);
+        const pullAbort = trainOkPullFailed(run);
+        const runPct = Math.round(Math.min(1, Math.max(0, run.progress || 0)) * 100);
+        let badgeText, badgeCls;
+        if (runActive) {
+          badgeCls = 'running';
+          badgeText = run.status === 'preparing'
+            ? t('环境准备中', 'Preparing')
+            : run.status === 'downloading'
+              ? t('同步产物中', 'Syncing')
+              : run.status === 'acquiring' || run.status === 'queued'
+                ? t('抢卡中', 'Acquiring')
+                : t('运行中', 'Running') + (runPct > 0 ? ` ${runPct}%` : '');
+        } else if (run.status === 'completed') {
+          badgeCls = 'ok';
+          badgeText = t('已完成', 'Completed');
+        } else if (run.status === 'cancelled') {
+          badgeCls = 'stop';
+          badgeText = t('已中断', 'Stopped');
+        } else if (pullAbort) {
+          badgeCls = 'err';
+          badgeText = t('同步中断', 'Sync err');
+        } else {
+          badgeCls = 'err';
+          badgeText = run.exitCode != null ? `Exit ${run.exitCode}` : t('异常退出', 'Exited');
+        }
+        const runEnd = finished(run) ? (run.endedAt || run.updatedAt || now) : now;
+        const runDur = duration(Math.max(0, (runEnd - run.createdAt) / 1000));
+        const fullMetaTitle = `${fullLocalTime(run.createdAt)} ${t('开始', 'start')} · ${t('耗时 ', 'Duration ')}${runDur}`;
+        return el('button', {
+          type: 'button',
+          class: 'run-dd-item' + (isSel ? ' selected' : ''),
+          onclick: e => {
+            e.stopPropagation();
+            selectedRuns.set(group.key, run.id);
+            openDropdownGroupKey = null;
+            render();
+          },
+        },
+          box('run-dd-main',
+            el('span', { class: 'run-dd-num mono' }, '#' + num),
+            box('run-dd-info',
+              el('span', { class: 'run-dd-title mono', title: run.name || run.id }, run.name || run.id),
+              el('span', { class: 'run-dd-meta mono', title: fullMetaTitle },
+                el('span', { class: 'run-dd-ts' }, shortRunTime(run.createdAt)),
+                el('span', { class: 'run-dd-dur' }, `· ${t('耗时 ', '')}${runDur}`)))),
+          box('run-dd-right',
+            el('span', { class: 'mini-status ' + badgeCls }, badgeText),
+            isSel ? el('span', { class: 'run-dd-check' }, icon('check', 13)) : el('span', { class: 'run-dd-spacer' })));
+      }));
+    listEl.onscroll = () => {
+      if (listEl.isConnected) dropdownScrollTops.set(group.key, listEl.scrollTop);
+    };
+    pendingDropdownMounts.set(group.key, listEl);
+
+    dropdownNode = box('run-dropdown wb-run-dropdown-menu',
+      box('run-dd-header between',
+        el('span', {}, t(`当前实例执行轮次（共 ${runs.length} 轮）`, `Runs on this runtime (${runs.length})`)),
+        el('span', {}, t('倒序排列', 'Newest first'))),
+      listEl);
+  }
+
+  return el('div', {
+    class: 'run-selector-wrap' + (isOpen ? ' open' : '') + (isFailed ? ' is-failed-run' : ''),
+    dataset: { groupKey: group.key },
+  },
+    trigger,
+    dropdownNode);
 }
 
 function resolveSelectedRun(group) {
+  if (!group.runs.length) return null;
   const prevCount = seenRunCounts.get(group.key) || 0;
   if (group.runs.length !== prevCount) {
     seenRunCounts.set(group.key, group.runs.length);
     if (prevCount > 0) selectedRuns.set(group.key, group.latestRun.id);
   }
   const wantedId = selectedRuns.get(group.key);
-  const found = wantedId ? group.runs.find(r => r.id === wantedId) : null;
-  return found || group.latestRun;
+  return (wantedId && group.runs.find(r => r.id === wantedId)) || group.latestRun;
 }
 
-function runDropdown(group, selectedJob, now) {
-  const { runs, latestRun } = group;
-  if (runs.length <= 1) return null;
-  ensureRunMenuListeners();
-  const selectedIdx = runs.indexOf(selectedJob);
-  const isOpen = openRunMenuKey === group.key;
-  const isHistorical = selectedJob.id !== latestRun.id;
+function buildWorkflowGroups(rawJobs, sessions) {
+  const liveMap = new Map((sessions || []).map(s => [s.id, s]));
+  const bySession = new Map();
+  const unassignedActive = [];
+  const unassignedArchived = [];
 
-  const trigger = el('button', {
+  for (const job of rawJobs) {
+    if (job.sessionId) {
+      if (!bySession.has(job.sessionId)) bySession.set(job.sessionId, []);
+      bySession.get(job.sessionId).push(job);
+    } else if (!finished(job)) {
+      unassignedActive.push(job);
+    } else {
+      unassignedArchived.push(job);
+    }
+  }
+
+  const liveGroups = [];
+  const archivedGroups = [];
+
+  // 1. Queued / acquiring jobs not yet bound to a session
+  for (const job of unassignedActive) {
+    liveGroups.push({
+      key: 'pending:' + job.id,
+      sessionId: null,
+      live: null,
+      runs: [job],
+      activeRun: job,
+      latestRun: job,
+      startAt: job.createdAt,
+      endAt: null,
+      sortTs: job.updatedAt || job.createdAt || 0,
+    });
+  }
+
+  // 2. Currently online sessions (both active/historical job sessions and fresh idle VMs)
+  for (const s of sessions || []) {
+    const runs = (bySession.get(s.id) || []).slice().sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+    bySession.delete(s.id);
+    const activeRun = runs.find(r => !finished(r)) || null;
+    const latestRun = activeRun || runs.at(-1) || null;
+    const sortTs = Math.max(
+      s.lastActivityAt || 0,
+      s.createdAt || 0,
+      ...runs.map(r => r.updatedAt || r.endedAt || r.createdAt || 0),
+    );
+    liveGroups.push({
+      key: 'session:' + s.id,
+      sessionId: s.id,
+      live: s,
+      runs,
+      activeRun,
+      latestRun,
+      startAt: s.createdAt || runs[0]?.createdAt || Date.now(),
+      endAt: null,
+      sortTs,
+    });
+  }
+
+  // 3. Offline / released sessions & unassigned historical jobs
+  for (const [sid, rawRuns] of bySession.entries()) {
+    const runs = rawRuns.slice().sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+    const activeRun = runs.find(r => !finished(r)) || null;
+    const latestRun = activeRun || runs.at(-1);
+    if (activeRun && !liveMap.has(sid)) {
+      liveGroups.push({
+        key: 'session:' + sid,
+        sessionId: sid,
+        live: null,
+        runs,
+        activeRun,
+        latestRun,
+        startAt: runs[0]?.sessionCreatedAt || runs[0]?.createdAt,
+        endAt: null,
+        sortTs: latestRun.updatedAt || latestRun.createdAt || 0,
+      });
+      continue;
+    }
+    const starts = runs.flatMap(r => [r.sessionCreatedAt, r.createdAt]).filter(Number.isFinite);
+    const startAt = starts.length ? Math.min(...starts) : latestRun.createdAt;
+    const stoppedRec = [...runs].reverse().find(r => Number.isFinite(r.sessionStoppedAt));
+    const endAt = stoppedRec?.sessionStoppedAt ||
+      Math.max(...runs.map(r => r.endedAt || r.updatedAt || r.createdAt || 0));
+    const verifiedStopped = runs.some(r => r.stopResult?.verifiedClean || Number.isFinite(r.sessionStoppedAt));
+    archivedGroups.push({
+      key: 'session:' + sid,
+      sessionId: sid,
+      live: null,
+      runs,
+      activeRun: null,
+      latestRun,
+      startAt,
+      endAt,
+      verifiedStopped,
+      sortTs: Math.max(...runs.map(r => r.updatedAt || r.endedAt || r.createdAt || 0)),
+    });
+  }
+
+  for (const job of unassignedArchived) {
+    archivedGroups.push({
+      key: 'archived:' + job.id,
+      sessionId: null,
+      live: null,
+      runs: [job],
+      activeRun: null,
+      latestRun: job,
+      startAt: job.createdAt,
+      endAt: job.endedAt || job.updatedAt || job.createdAt,
+      verifiedStopped: true,
+      sortTs: job.updatedAt || job.endedAt || job.createdAt || 0,
+    });
+  }
+
+  liveGroups.sort((a, b) =>
+    Number(Boolean(b.activeRun)) - Number(Boolean(a.activeRun)) ||
+    Number(b.runs.length > 0) - Number(a.runs.length > 0) ||
+    b.sortTs - a.sortTs);
+
+  archivedGroups.sort((a, b) => b.sortTs - a.sortTs);
+  return { liveGroups, archivedGroups };
+}
+
+function formatCompactStep(n) {
+  if (!Number.isFinite(n)) return '';
+  if (n >= 10000 && n % 1000 === 0) return (n / 1000) + 'k';
+  return n.toLocaleString('en-US');
+}
+
+function renderAdaptiveExecPanel(job, selectedIdx, isLive, parsedLog, now) {
+  if (!job) return null;
+  const done = finished(job);
+  const endTs = done ? (job.endedAt || job.updatedAt || now) : now;
+  const spanSec = Math.max(0, (endTs - job.createdAt) / 1000);
+  const crumbs = phaseCrumbs(job, selectedIdx, now);
+
+  // Only treat as Deep Learning metrics when Loss, Epoch, LR, or lossHistory exists!
+  // A script reporting only Step 1/4 without Loss/Epoch/LR renders the crisp Stage Progress block with ZERO empty "—" boxes!
+  const chartNode = lossChart(job.lossHistory || []);
+  const hasDlMetrics = Number.isFinite(job.loss) || Number.isFinite(job.epoch) ||
+    Number.isFinite(job.lr) || Boolean(chartNode);
+
+  let metricsGrid = null;
+  if (hasDlMetrics) {
+    const rawCells = [
+      Number.isFinite(job.epoch)
+        ? ['Epoch', digits(job.epoch) + (job.totalEpochs ? ' / ' + job.totalEpochs : ''), false]
+        : null,
+      Number.isFinite(job.step)
+        ? ['Step', formatCompactStep(job.step) + (job.totalSteps ? ' / ' + formatCompactStep(job.totalSteps) : ''), false]
+        : null,
+      Number.isFinite(job.loss)
+        ? ['Loss', digits(job.loss), true]
+        : null,
+      Number.isFinite(job.lr)
+        ? ['LR', Number(job.lr).toExponential(1).replace('e+0', ''), false]
+        : null,
+    ].filter(Boolean);
+
+    if (rawCells.length > 0) {
+      metricsGrid = el('div', {
+        class: `metrics-grid wb-metrics cols-${rawCells.length}`,
+      }, rawCells.map(([lbl, val, accent]) => box('metric-box wb-metric-cell',
+        el('div', { class: 'metric-label' }, lbl),
+        el('div', { class: 'metric-val' + (accent ? ' is-accent' : ''), title: String(val) }, val))));
+    }
+  }
+
+  if (!done) {
+    const rawPct = Math.round(Math.min(1, Math.max(0, job.progress || 0)) * 1000) / 10;
+    const eta = job.autoEta || {};
+    const remaining = eta.estimatedEndAt ? (eta.estimatedEndAt - now) / 1000 : eta.remainingSeconds;
+    const validEta = Number.isFinite(remaining) && remaining > 0;
+
+    let stagePillText;
+    if (Number.isFinite(job.epoch)) {
+      stagePillText = 'Epoch ' + digits(job.epoch) + (job.totalEpochs ? '/' + job.totalEpochs : '');
+    } else if (Number.isFinite(job.step)) {
+      stagePillText = 'Step ' + job.step + (job.totalSteps ? ' / ' + job.totalSteps : '');
+    } else if (job.status === 'preparing') {
+      stagePillText = t('环境准备中', 'Preparing');
+    } else if (job.status === 'downloading') {
+      stagePillText = t('同步产物中', 'Syncing');
+    } else if (job.status === 'acquiring' || job.status === 'queued') {
+      stagePillText = t('申请算力中', 'Acquiring');
+    } else {
+      stagePillText = t('进程执行中', 'Executing');
+    }
+
+    return box('exec-panel',
+      box('exec-top',
+        box('exec-stage-title',
+          rawPct > 0 && el('span', { class: 'exec-pct' }, rawPct + '%'),
+          el('span', { class: 'exec-stage-pill', title: stagePillText }, stagePillText)),
+        el('div', { class: 'exec-elapsed mono' },
+          fullDuration(spanSec),
+          validEta && el('span', {}, ` · ${t('剩余 ~', 'ETA ~')}${duration(remaining)}`))),
+      box('progress-rail',
+        el('div', {
+          class: 'progress-fill' + (rawPct <= 0 ? ' indeterminate' : ''),
+          style: rawPct > 0 ? { width: Math.max(2, rawPct) + '%' } : undefined,
+        })),
+      box('exec-meta-row',
+        el('span', { class: 'exec-start-ts' },
+          icon('clock-3', 12),
+          `${fullLocalTime(job.createdAt)} ${t('开始', 'started')}`),
+        crumbs),
+      metricsGrid,
+      chartNode);
+  }
+
+  // Completed / Exited / Interrupted state
+  const exitBanner = renderExitBanner(job, isLive, parsedLog);
+  return box('exec-panel',
+    box('exec-meta-row',
+      el('span', { class: 'exec-start-ts' },
+        icon('clock-3', 12),
+        `${fullLocalTime(job.createdAt)} ${t('开始', 'start')} · ${t('耗时 ', '')}${duration(spanSec)}`),
+      crumbs),
+    exitBanner,
+    metricsGrid,
+    chartNode);
+}
+
+function liveStatusCapsule(group) {
+  const { activeRun, latestRun } = group;
+  if (activeRun) {
+    const pct = Math.round(Math.min(1, Math.max(0, activeRun.progress || 0)) * 1000) / 10;
+    if (activeRun.status === 'queued' || activeRun.status === 'acquiring') {
+      return el('span', { class: 'status-pill info' },
+        el('span', { class: 'dot pulse', style: { background: 'var(--cb-blue)' } }),
+        t('抢卡排队中', 'Acquiring'));
+    }
+    if (activeRun.status === 'preparing') {
+      return el('span', { class: 'status-pill live' }, el('span', { class: 'dot pulse' }), t('环境准备中', 'Preparing'));
+    }
+    if (activeRun.status === 'downloading') {
+      return el('span', { class: 'status-pill live' }, el('span', { class: 'dot pulse' }), t('同步产物中', 'Syncing'));
+    }
+    if (activeRun.status === 'stopping') {
+      return el('span', { class: 'status-pill warn' },
+        el('span', { class: 'dot', style: { background: 'var(--cb-amber)' } }),
+        t('释放中', 'Releasing'));
+    }
+    return el('span', { class: 'status-pill live' },
+      el('span', { class: 'dot pulse' }),
+      t('运行中', 'Running') + (pct > 0 ? ` ${pct}%` : ''));
+  }
+
+  if (!latestRun || latestRun.status === 'completed') {
+    return el('span', { class: 'status-pill live' },
+      el('span', { class: 'dot' }),
+      t('在线待命', 'Online · Idle'));
+  }
+
+  if (latestRun.status === 'cancelled') {
+    return el('span', { class: 'status-pill warn' },
+      el('span', { class: 'dot', style: { background: 'var(--cb-amber)' } }),
+      t('在线 · 上轮已中断', 'Online · Last stopped'));
+  }
+
+  if (trainOkPullFailed(latestRun)) {
+    return el('span', { class: 'status-pill warn' },
+      el('span', { class: 'dot', style: { background: 'var(--cb-amber)' } }),
+      t('在线 · 产物待重拉', 'Online · Sync incomplete'));
+  }
+
+  const exitTag = latestRun.exitCode != null
+    ? t(`在线 · 上轮 Exit ${latestRun.exitCode}`, `Online · Last Exit ${latestRun.exitCode}`)
+    : t('在线 · 上轮已退出', 'Online · Last exited');
+  return el('span', { class: 'status-pill warn' },
+    el('span', { class: 'dot', style: { background: 'var(--cb-amber)' } }),
+    exitTag);
+}
+
+export function renderTwoTierInstanceHeader(group) {
+  const { live, activeRun, latestRun } = group;
+  const hw = live?.hardware || latestRun?.hardware || {};
+  const rawAcc = live ? (live.accelerator || 'CPU') : (latestRun?.accelerator || (latestRun?.sessionId || latestRun?.endpoint ? 'CPU' : ''));
+  const acc = rawAcc ? normalizeSpecToken(rawAcc) : '';
+  const highMem = Boolean(live?.highMem || hw.vramTotalMb >= 70000);
+  const isTpu = acc === 'V6E1' || acc === 'V5E1';
+  const isCpu = acc === 'CPU' && !hw.gpuName;
+  const isNonGpu = isCpu || isTpu;
+  const gpu = splitGpuTitle(hw.gpuName, acc, hw.vramTotalMb, highMem);
+
+  const owner = userName(live?.accountId || latestRun?.accountId);
+  const bootAt = live?.createdAt || latestRun?.sessionCreatedAt;
+  const queueHint = !live && Array.isArray(latestRun?.spec?.specs) && latestRun.spec.specs.length
+    ? latestRun.spec.specs.slice(0, 3).map(specLabel).join(' / ') + (latestRun.spec.specs.length > 3 ? ' …' : '')
+    : null;
+  const leadMeta = [gpu.edition || queueHint, owner].filter(Boolean).join(' · ');
+  const bootText = Number.isFinite(bootAt) ? t('开机 ', 'Up ') + shortBootStamp(bootAt) : '';
+  const subParts = [leadMeta, bootText].filter(Boolean);
+
+  const burnRate = instanceBurnRate(live, latestRun);
+  const rawNode = live?.endpoint || group.sessionId || latestRun?.endpoint || '';
+  const shortNode = rawNode ? rawNode.replace(/^m-s-/, '').slice(-6) : '';
+
+  const hwChips = [];
+  if (burnRate > 0) hwChips.push(el('span', { class: 'hw-chip rate' }, burnRate.toFixed(2) + ' CU/h'));
+  if (!isNonGpu && Number.isFinite(hw.gpuUtilPct)) {
+    const activeGpu = Boolean(activeRun) && hw.gpuUtilPct > 0;
+    hwChips.push(el('span', { class: 'hw-chip' + (activeGpu ? ' gpu-active' : '') }, `GPU ${Math.round(hw.gpuUtilPct)}%`));
+  }
+  if (!isNonGpu && Number.isFinite(hw.vramTotalMb) && hw.vramTotalMb > 0) {
+    const totalGb = Math.round(hw.vramTotalMb / 1024);
+    const vramText = Number.isFinite(hw.vramUsedMb)
+      ? `${t('显存 ', 'VRAM ')}${(hw.vramUsedMb / 1024).toFixed(1)}/${totalGb}G`
+      : `${t('显存 ', 'VRAM ')}${totalGb}G`;
+    hwChips.push(el('span', { class: 'hw-chip' }, vramText));
+  }
+  if (Number.isFinite(hw.cpuUtilPct)) {
+    hwChips.push(el('span', { class: 'hw-chip' }, `CPU ${Math.round(hw.cpuUtilPct)}%`));
+  }
+  if ((isNonGpu || !(hw.vramTotalMb > 0)) && Number.isFinite(hw.ramTotalMb) && hw.ramTotalMb > 0) {
+    const totalRamGb = (hw.ramTotalMb / 1024).toFixed(1);
+    const ramText = Number.isFinite(hw.ramUsedMb)
+      ? `RAM ${(hw.ramUsedMb / 1024).toFixed(1)}/${totalRamGb} GB`
+      : `RAM ${totalRamGb} GB`;
+    hwChips.push(el('span', { class: 'hw-chip' }, ramText));
+  }
+  if (!isNonGpu && Number.isFinite(hw.gpuTempC)) {
+    hwChips.push(el('span', { class: 'hw-chip' }, `${Math.round(hw.gpuTempC)}°C`));
+  }
+
+  return box('wf-header',
+    box('wf-head-top',
+      box('wf-gpu-main',
+        el('div', { class: 'wf-gpu-stamp' + (isTpu ? ' is-tpu' : '') }, icon(isTpu ? 'layers' : 'cpu', 17)),
+        box('wf-gpu-titles',
+          box('wf-gpu-primary-row',
+            el('span', { class: 'wf-gpu-name', title: gpu.fullTitle }, gpu.primary),
+            gpu.vram && el('span', { class: 'wf-vram-badge' }, gpu.vram)),
+          subParts.length > 0 && el('div', { class: 'wf-gpu-sub', title: subParts.join(' · ') },
+            leadMeta && el('span', { class: 'wf-sub-acct' }, leadMeta),
+            bootText && el('span', { class: 'wf-sub-time' }, (leadMeta ? '· ' : '') + bootText)))),
+      liveStatusCapsule(group)),
+    (hwChips.length > 0 || shortNode) && box('wf-telemetry-strip',
+      box('wf-hw-chips', ...hwChips),
+      shortNode && el('span', { class: 'wf-node-tag mono', title: rawNode }, '#' + shortNode)));
+}
+
+function formatIdleMinutes(ms) {
+  const mins = Math.max(0, Math.floor(ms / 60000));
+  return mins >= 60 ? `${Math.floor(mins / 60)}h ${mins % 60}m` : `${mins}m`;
+}
+
+function liveWorkflowCard(group) {
+  const { live, runs, activeRun, latestRun } = group;
+  const now = Date.now();
+  const job = resolveSelectedRun(group);
+  const selectedIdx = job ? runs.indexOf(job) : -1;
+  const isPostExit = Boolean(!activeRun && latestRun && (latestRun.status === 'failed' || latestRun.status === 'cancelled'));
+  const keepMins = Math.round((state.data.settings?.keepAliveSec || 240) / 60);
+
+  let footerNoteText;
+  if (activeRun) {
+    if (!live) footerNoteText = t('正在排队申请算力实例', 'Queuing for compute runtime');
+    else if (live.keepAlive === false) footerNoteText = t('实例在线 · 保活已关闭', 'Online · Keepalive off');
+    else footerNoteText = t(`${keepMins}m 保活正常`, `${keepMins}m keepalive OK`);
+  } else if (live) {
+    const idleStr = formatIdleMinutes(now - (live.lastActivityAt || live.createdAt || now));
+    footerNoteText = t(`实例在线 · 空闲 ${idleStr}`, `Instance online · Idle ${idleStr}`);
+  } else {
+    footerNoteText = '';
+  }
+
+  let footerActions;
+  if (activeRun) {
+    const stopBtn = btn(
+      live ? t('中断当前命令', 'Stop command') : t('取消排队', 'Cancel'),
+      'square',
+      async () => {
+        const msg = live
+          ? t('仅中断当前运行命令，保留在线 GPU 实例继续使用，确认中断？', 'Stop only the current command and keep the GPU online?')
+          : t('确认取消当前排队中的任务？', 'Cancel this queued job?');
+        if (!await confirmAction(msg)) return;
+        await mutate('jobs/cancel', { jobId: activeRun.id, stopRuntime: false });
+      },
+      'danger wb-btn-compact',
+    );
+    stopBtn.disabled = activeRun.status === 'stopping' || !!activeRun.cancelRequested;
+    footerActions = box('wf-actions',
+      live && btn(t('终端', 'Console'), 'terminal', () => state.navigate?.('console', live.id), 'wb-btn-compact'),
+      stopBtn,
+    );
+  } else if (live) {
+    footerActions = box('wf-actions',
+      btn(t('终端', 'Console'), 'terminal', () => state.navigate?.('console', live.id), 'wb-btn-compact'),
+      btn(t('运行新命令', 'Run command'), 'play', () => openTraining({ sessionId: live.id, lastRun: latestRun }), 'primary wb-btn-compact'),
+    );
+  }
+
+  let bodyNode;
+  if (!runs.length) {
+    // Brand-new online idle runtime with 0 runs: clean single-line ready indicator, no dropdown or empty log viewer!
+    bodyNode = box('wf-body',
+      box('wf-idle-ready',
+        icon('circle-check', 14),
+        el('span', {}, t('实例已就绪，等待执行训练任务', 'Instance ready · waiting for training task'))));
+  } else {
+    const parsedLog = parseStructuredLog(job.logTail || '', job.error || job.connectionError || '');
+    bodyNode = box('wf-body',
+      runSelectorDropdown(group, job, now),
+      renderAdaptiveExecPanel(job, selectedIdx, true, parsedLog, now),
+      structuredLogViewer(job, true, parsedLog));
+  }
+
+  const cardCls = 'wf-card wb-job wb-live-wf' +
+    (activeRun ? ' is-running' : isPostExit ? ' is-post-exit' : '') +
+    (openDropdownGroupKey === group.key ? ' has-open-dd' : '');
+
+  return el('article', { class: cardCls },
+    renderTwoTierInstanceHeader(group),
+    bodyNode,
+    box('wf-footer wb-wf-foot',
+      box('wf-guard-note',
+        icon('shield-check', 13),
+        el('span', {}, footerNoteText)),
+      footerActions));
+}
+
+function archivedWorkflowCard(group) {
+  const { runs, latestRun, startAt, endAt, verifiedStopped } = group;
+  const isOpen = expandedArchives.has(group.key);
+  const now = Date.now();
+  const hw = latestRun?.hardware || {};
+  const rawAcc = latestRun?.accelerator || (group.sessionId || latestRun?.endpoint ? 'CPU' : '');
+  const acc = rawAcc ? normalizeSpecToken(rawAcc) : '';
+  const gpu = splitGpuTitle(hw.gpuName, acc, hw.vramTotalMb, Boolean(latestRun?.highMem || hw.vramTotalMb >= 70000));
+  const totalSec = Number.isFinite(startAt) && Number.isFinite(endAt)
+    ? Math.max(0, (endAt - startAt) / 1000)
+    : runs.reduce((acc, r) => acc + Math.max(0, ((r.endedAt || r.updatedAt || r.createdAt) - r.createdAt) / 1000), 0);
+
+  const isDisconnected = !verifiedStopped && (
+    latestRun?.failureKind === 'runtime_lost' ||
+    /no longer active|disappeared|disconnected/i.test(latestRun?.error || '')
+  );
+  const isUnassigned = !group.sessionId && !latestRun?.endpoint;
+  const archiveLabel = isUnassigned
+    ? t('未分配', 'Unassigned')
+    : isDisconnected
+      ? t('已断连', 'Disconnected')
+      : t('已释放', 'Released');
+  const archiveCls = 'archive-pill' + (isDisconnected ? ' is-warn' : '');
+
+  const latestLabel = latestRun?.name || latestRun?.id?.slice(0, 8) || '—';
+  const statsText = `· ${t(`共 ${runs.length} 轮`, `${runs.length} run${runs.length > 1 ? 's' : ''}`)} · ${fullDuration(totalSec)}`;
+  const subText = `${latestLabel} · ${t(`共 ${runs.length} 轮`, `${runs.length} run${runs.length > 1 ? 's' : ''}`)} · ${t('总耗时 ', 'Total ')}${fullDuration(totalSec)}`;
+
+  const summaryRow = el('button', {
     type: 'button',
-    class: 'wb-run-trigger' + (isOpen ? ' open' : '') + (isHistorical ? ' historical' : ''),
+    class: 'archive-head-btn wb-archive-bar',
     'aria-expanded': String(isOpen),
-    onclick: e => {
-      e.stopPropagation();
-      openRunMenuKey = isOpen ? null : group.key;
+    onclick: () => {
+      if (isOpen) expandedArchives.delete(group.key);
+      else expandedArchives.add(group.key);
       render();
     },
   },
-    el('span', {}, t(`第 ${selectedIdx + 1} / ${runs.length} 轮`, `Run ${selectedIdx + 1}/${runs.length}`)),
-    icon('chevron-down', 13));
+    box('archive-left',
+      icon(isOpen ? 'chevron-down' : 'chevron-right', 14),
+      box('archive-info',
+        el('div', { class: 'archive-gpu', title: gpu.fullTitle }, gpu.fullTitle),
+        el('div', { class: 'archive-sub mono', title: subText },
+          el('span', { class: 'archive-job-name' }, latestLabel),
+          el('span', { class: 'archive-stats' }, statsText)))),
+    el('span', { class: archiveCls }, archiveLabel));
 
-  const menu = isOpen ? box('wb-run-menu',
-    ...[...runs].map((run, idx) => ({ run, idx })).reverse().map(({ run, idx }) => {
-      const isSel = run.id === selectedJob.id;
-      const isRunActive = !finished(run);
-      const pullAbort = trainOkPullFailed(run);
-      const stateCls = isRunActive
-        ? 'is-running'
-        : run.status === 'completed'
-          ? 'is-ok'
-          : pullAbort
-            ? 'is-warn'
-            : 'is-fail';
-      const glyph = isRunActive ? 'activity' : run.status === 'completed' ? 'check' : pullAbort ? 'circle-alert' : 'x';
-      const statusLabel = pullAbort ? t('拉取中断', 'Pull aborted') : statusText(run.status);
-      const runEnd = finished(run) ? (run.endedAt || run.updatedAt) : null;
-      const runDur = duration(((runEnd || now) - run.createdAt) / 1000);
-      return el('button', {
-        type: 'button',
-        class: `wb-run-option ${stateCls}${isSel ? ' selected' : ''}`,
-        onclick: e => {
-          e.stopPropagation();
-          selectedRuns.set(group.key, run.id);
-          openRunMenuKey = null;
-          render();
-        },
-      },
-        box('wb-opt-top',
-          row(icon(glyph, 13),
-            el('strong', {}, t(`第 ${idx + 1} 轮`, `#${idx + 1}`)),
-            el('span', { class: 'wb-opt-name' }, run.name || run.id.slice(0, 8))),
-          el('span', { class: 'wb-opt-status' }, statusLabel)),
-        el('div', { class: 'wb-opt-meta' }, `${fullLocalTime(run.createdAt)} · ${runDur}`));
-    })) : null;
+  if (!isOpen) return box('archive-card wb-archive-card', summaryRow);
 
-  return box('wb-run-dropdown', trigger, menu);
-}
-
-function machineCard(group) {
-  const { runs, activeRun, latestRun, live, startAt, endAt, verifiedStopped } = group;
   const job = resolveSelectedRun(group);
-  const selectedIdx = runs.indexOf(job);
-  const isLatest = job.id === latestRun.id;
-  const done = finished(job);
-  const machineDone = !activeRun;
-  const hwObj = live?.hardware || latestRun.hardware || job.hardware;
-  const hardware = hwObj?.gpuName || latestRun.accelerator || live?.accelerator || job.accelerator;
-  const owner = userName(latestRun.accountId || live?.accountId || job.accountId);
-  const now = Date.now(), eta = job.autoEta || {};
-  const pct = Math.round(Math.min(1, Math.max(0, job.progress || 0)) * 1000) / 10;
-  const remaining = eta.estimatedEndAt ? (eta.estimatedEndAt - now) / 1000 : eta.remainingSeconds;
+  const selectedIdx = job ? runs.indexOf(job) : 0;
+  const parsedLog = job ? parseStructuredLog(job.logTail || '', job.error || job.connectionError || '') : null;
 
-  const jobPullAbort = trainOkPullFailed(job);
-  const retainedLive = Boolean(live && isLatest && !activeRun && (job.status === 'failed' || job.status === 'cancelled'));
-  const badgeText = !done
-    ? statusText(job.status)
-    : job.status === 'completed'
-      ? statusText('completed')
-      : jobPullAbort
-        ? t('训练完成 · 拉取中断', 'Train OK · Pull aborted')
-        : retainedLive
-          ? (job.status === 'cancelled' ? t('已中断 · 实例保留中', 'Stopped · GPU kept') : t('待调试 · 实例保留中', 'Debug · GPU kept'))
-          : statusText(job.status);
-  const tint = !done
-    ? 'blue'
-    : job.status === 'completed'
-      ? 'green'
-      : (retainedLive || jobPullAbort)
-        ? 'amber'
-        : job.status === 'failed'
-          ? 'red'
-          : '';
-
-  const metrics = [
-    ['Epoch', job.epoch, job.totalEpochs], ['Step', job.step, job.totalSteps],
-    ['Loss', job.loss], ['LR', job.lr],
-  ];
-  const hasMetrics = metrics.some(([, v]) => Number.isFinite(v));
-  const validEta = !done && Number.isFinite(remaining) && remaining > 0;
-  const showProgress = pct > 0 || validEta || job.status === 'completed';
-  const showMetrics = hasMetrics;
-
-  const auto = activeRun ? toggle(t('成功后自动释放（失败保留）', 'Release on success (keep on fail)'), !!activeRun.autoStop, autoStop =>
-    mutate('jobs/update', { jobId: activeRun.id, autoStop })) : null;
-  if (auto) auto.querySelector('input').disabled = activeRun.status === 'stopping' || !!activeRun.cancelRequested;
-
-  const interruptBtn = activeRun ? btn(t('中断进程（保留实例）', 'Stop process (keep GPU)'), 'square', async () => {
-    if (!await confirmAction(t(
-      '仅终止当前训练进程并保留已抢到的 GPU 实例供调试或修改代码，确认中断吗？',
-      'Stop only the training process and keep the acquired GPU online for debugging?',
-    ))) return;
-    await mutate('jobs/cancel', { jobId: activeRun.id, stopRuntime: false });
-  }, 'danger') : null;
-  if (interruptBtn) interruptBtn.disabled = activeRun.status === 'stopping' || !!activeRun.cancelRequested;
-
-  const finishedRuns = runs.filter(finished);
-  const removeBtn = machineDone && finishedRuns.length ? btn(t('移除记录', 'Remove'), 'trash-2', async () => {
-    const promptText = runs.length > 1
-      ? t(`移除该实例的全部 ${finishedRuns.length} 轮训练/调试记录（不会影响在线实例）：${latestRun.name || latestRun.id}?`,
-          `Remove all ${finishedRuns.length} run records for this runtime (live VMs unaffected): ${latestRun.name || latestRun.id}?`)
-      : t('移除此条历史任务记录（不会影响在线实例）：', 'Remove job record (live VMs unaffected): ') + (latestRun.name || latestRun.id) + '?';
-    if (!await confirmAction(promptText)) return;
-    for (const r of finishedRuns) {
-      await api('jobs/remove', { jobId: r.id });
-      openLogs.delete(r.id);
-    }
-    selectedRuns.delete(group.key);
-    seenRunCounts.delete(group.key);
-    if (openRunMenuKey === group.key) openRunMenuKey = null;
-    await refresh();
-  }, 'ghost') : null;
-
-  const releaseLiveBtn = (machineDone && live)
-    ? btn(t('释放此实例', 'Release GPU'), 'power', async () => {
-        if (!await confirmAction(t('确认结束调试/训练并释放实例 ', 'Finish and release runtime ') + describe(live) + '?')) return;
-        await mutate('runtimes/stop', { sessionId: live.id });
-      }, latestRun.status === 'completed' ? 'danger' : 'ghost')
-    : null;
-
-  const footerStatus = verifiedStopped
-    ? row(icon('circle-check', 14), note(t('实例已安全释放 (0.00 CU/hr)', 'Runtime released (0.00 CU/hr)')))
-    : live
-      ? row(icon('shield-check', 14), note(t('实例在线保留中（30m 无操作兜底释放）', 'Runtime online & protected (30m idle safety net)')))
-      : note(t('实例已离线', 'Runtime offline'));
-
-  const runEndAt = done ? (job.endedAt || job.updatedAt) : null;
-  const runSpanSec = ((runEndAt || now) - job.createdAt) / 1000;
-  const timeTip = runs.length > 1
-    ? t(`实例总周期：${fullLocalRange(startAt, endAt)}（共 ${runs.length} 轮）`, `VM span: ${fullLocalRange(startAt, endAt)} (${runs.length} runs)`)
-    : undefined;
-
-  const rawErr = job.error || job.connectionError;
-  const errorBox = rawErr
-    ? box(jobPullAbort || !isLatest ? 'wb-error wb-error-soft' : 'wb-error',
-        jobPullAbort
-          ? t(`远端训练已完成 (exitCode = 0)，仅拉取产物中断：${rawErr}`, `Remote training succeeded (exitCode = 0); artifact pull interrupted: ${rawErr}`)
-          : (!isLatest
-              ? t(`[第 ${selectedIdx + 1} 轮历史调试记录] `, `[Run #${selectedIdx + 1} debug log] `) + rawErr
-              : rawErr))
-    : null;
-
-  return box('card stack wb-job' + (retainedLive ? ' wb-job-retained' : ''),
-    box('wb-header-group',
-      head(title(job.name || job.id), pill(badgeText, tint)),
-      head(note([hardware, owner].filter(Boolean).join(' · ')),
-        row(icon('clock-3', 13), note(duration(runSpanSec)))),
-      head(el('span', { class: 'small muted wb-date-text', ...(timeTip ? { title: timeTip } : {}) }, fullLocalRange(job.createdAt, runEndAt)),
-        runDropdown(group, job, now))),
-    isLatest ? telemetryChips(hwObj, Boolean(activeRun)) : null,
-    showProgress ? box('wb-progress',
-      head(el('strong', {}, pct + '%'), validEta ?
-        row(note(t('预计剩余 ', 'Remaining ') + duration(remaining)),
-          eta.estimatedEndAt && eta.estimatedEndAt > now ? note(t('· 约 ', '· ~') + clock(eta.estimatedEndAt)) : null) : null),
-      el('progress', { value: pct, max: 100, 'aria-label': t('训练进度', 'Training progress') })) : null,
-    showMetrics ? box('wb-metrics', metrics.map(([caption, value, total]) =>
-      box('', note(caption), el('strong', {}, digits(value) + (total ? '/' + total : ''))))) : null,
-    box('wb-training', lossChart(job.lossHistory || []), stepsList(job.steps || [], now, job, live)),
-    errorBox,
-    isLatest && machineDone ? debugPanel(latestRun, live, hardware) : null,
-    jobLog(job, live),
-    head(machineDone ? footerStatus : auto, machineDone ? row(releaseLiveBtn, removeBtn) : interruptBtn));
+  return box('archive-card wb-archive-card open' + (openDropdownGroupKey === group.key ? ' has-open-dd' : ''),
+    summaryRow,
+    box('wb-archive-body stack',
+      runSelectorDropdown(group, job, now),
+      job && renderAdaptiveExecPanel(job, selectedIdx, false, parsedLog, now),
+      job && structuredLogViewer(job, false, parsedLog)));
 }
 
 function jobsView() {
   const rawJobs = state.data.jobs || [];
-  const allGroups = groupJobsByMachine(rawJobs);
-  const activeCount = allGroups.filter(g => g.category === 'active').length;
-  const debugCount = allGroups.filter(g => g.category === 'debug').length;
-  const completedCount = allGroups.filter(g => g.category === 'completed').length;
-  const finishedRecords = rawJobs.filter(j => finished(j) &&
-    !rawJobs.some(other => other.sessionId && other.sessionId === j.sessionId && !finished(other)));
-  if (jobFilter === 'active' && !activeCount) jobFilter = 'all';
+  const sessions = state.data.sessions || [];
+  const { liveGroups, archivedGroups } = buildWorkflowGroups(rawJobs, sessions);
 
-  const visibleGroups = allGroups.filter(g => {
-    if (jobFilter === 'active') return g.category === 'active';
-    if (jobFilter === 'debug') return g.category === 'debug';
-    if (jobFilter === 'completed') return g.category === 'completed';
-    return true;
-  });
-
-  const idleReady = (state.data.sessions || []).filter(s =>
-    s.status === 'ready' && !rawJobs.some(j => j.sessionId === s.id && !finished(j)));
-
-  const filters = allGroups.length ? box('wb-filters',
-    ...[
-      ['all', t('全部实例', 'All VMs'), allGroups.length],
-      ['active', t('进行中', 'Active'), activeCount],
-      ['debug', t('待调试 / 未完成', 'Debug / Failed'), debugCount],
-      ['completed', t('已完成', 'Completed'), completedCount],
-    ].map(([id, label, count]) => el('button', {
-      type: 'button',
-      class: 'wb-filter' + (jobFilter === id ? ' active' : ''),
-      onclick: () => { jobFilter = id; render(); },
-    }, label, el('span', { class: 'wb-filter-count' }, String(count))))) : null;
-
-  const finishedGroupCount = allGroups.filter(g => !g.activeRun).length;
-  const clearHistoryBtn = finishedGroupCount > 1 && finishedRecords.length > 0 ? btn(
-    t('清理历史卡片', 'Clear history'),
-    'trash-2',
-    async () => {
-      if (!await confirmAction(t(
-        `确认清理 ${finishedGroupCount} 张已结束实例卡片（共 ${finishedRecords.length} 轮记录）吗？（不会停止或释放任何在线 GPU 实例）`,
-        `Clear ${finishedGroupCount} finished VM cards (${finishedRecords.length} run records)? (No online GPU runtime will be stopped)`,
-      ))) return;
-      for (const j of finishedRecords) {
-        await api('jobs/remove', { jobId: j.id });
-        openLogs.delete(j.id);
-      }
-      selectedRuns.clear();
-      seenRunCounts.clear();
-      await refresh();
-      toast(t('历史任务记录已清理', 'History cleared'));
-    },
-    'ghost',
-  ) : null;
-
-  const protectionBanner = idleReady.length
-    ? box('wb-policy-banner wb-policy-live',
-        ...idleReady.map(s => head(
-          row(icon('shield-check', 16),
-            el('strong', {}, t('在线就绪实例（已锁定保护）：', 'Protected Ready GPU: ') + describe(s)),
-            s.hardware?.vramTotalMb ? pill((s.hardware.vramTotalMb / 1024).toFixed(0) + ' GB VRAM', 'green') : null),
-          row(
-            btn(t('在此实例启动训练', 'Run job on this GPU'), 'play', () => openTraining({ sessionId: s.id }), 'primary'),
-            btn(t('终端调试', 'Console'), 'square-terminal', () => state.navigate?.('console', s.id), 'ghost')))))
-    : box('wb-policy-banner',
-        row(icon('shield-check', 15),
-          el('span', {},
-            el('strong', {}, t('单实例全流程卡片与锁卡保护：', 'Unified VM Card & GPU Lock: ')),
-            t('同一实例从获取到销毁前的所有调试/复跑共用一张记录卡片；训练成功完成（exitCode = 0）前禁止自动销毁实例。',
-              'All debug and retry runs on an acquired VM share a single lifecycle card until the VM is released; GPUs are never auto-destroyed on failure.'))));
-
-  const countCaption = rawJobs.length > allGroups.length
-    ? `${allGroups.length} ${t('台实例', 'VMs')} (${rawJobs.length} ${t('轮', 'runs')})`
-    : String(allGroups.length);
+  const summaryParts = [];
+  if (liveGroups.length) summaryParts.push(`${liveGroups.length} ${t('在线', 'live')}`);
+  if (archivedGroups.length) summaryParts.push(`${archivedGroups.length} ${t('已归档', 'archived')}`);
 
   return box('stack wb-root',
-    head(
-      row(title(t('训练记录', 'Training Records') + ' · ' + countCaption), filters),
-      row(clearHistoryBtn, btn(t('新建训练任务', 'New training job'), 'plus', () => openTraining(), 'primary')),
+    box('section-bar between',
+      box('section-title row',
+        icon('activity', 15),
+        el('span', {}, t('在线实例工作流', 'Live Runtime Workflows'))),
+      summaryParts.length ? el('span', { class: 'section-count' }, summaryParts.join(' · ')) : null,
     ),
-    protectionBanner,
-    visibleGroups.length
-      ? box('wb-grid', visibleGroups.map(machineCard))
-      : empty('list-checks', allGroups.length ? t('当前筛选下暂无记录', 'No records match this filter') : t('暂无训练任务', 'No training jobs')));
+    liveGroups.length
+      ? box('wb-wf-list stack', liveGroups.map(liveWorkflowCard))
+      : empty('server', t('暂无在线算力工作流 · 可从顶栏「抢卡 / 新建」分配实例或提交任务', 'No live runtime workflows · Use top "Allocate" to snipe a GPU or submit a job')),
+    archivedGroups.length > 0 && box('archive-section wb-archive-section',
+      box('section-bar between',
+        box('section-title is-muted row',
+          el('span', {}, t('已结束实例归档', 'Archived Sessions')),
+          pill(archivedGroups.length))),
+      box('wb-archive-list stack', archivedGroups.map(archivedWorkflowCard))));
 }
+
+/* ==========================================================================
+ * Console & Cloud File Browser
+ * ========================================================================== */
 
 let selectedSession, pendingInitialDir = '';
 const consoles = new Map();
@@ -780,7 +1863,7 @@ function updateOutput(model) {
   const idle = kernel === 'idle';
   badge.replaceChildren(pill(
     running ? t('内核忙碌', 'Kernel busy') :
-    hasJob ? t('训练中 · 终端可用', 'Job active · Console free') :
+    hasJob ? t('任务运行中 · 终端可用', 'Job active · Console free') :
     idle ? t('终端空闲', 'Console ready') : t('内核待确认', 'Kernel unknown'),
     running ? 'amber' : (hasJob || idle) ? 'green' : ''
   ));
@@ -1029,7 +2112,7 @@ function consoleView() {
   target.value = id;
   target.onchange = () => { selectSession(target.value); render(); };
   const badge = box('wb-kernel');
-  const editor = el('textarea', { rows: 7, spellcheck: false, value: model.draft, class: 'mono wb-editor',
+  const editor = el('textarea', { rows: 6, spellcheck: false, value: model.draft, class: 'mono wb-editor',
     'aria-label': t('代码编辑器', 'Code editor'), placeholder: 'print("Hello, Colab")' });
   editor.oninput = () => { model.draft = editor.value; };
   const mode = el('select', { class: 'wb-mode', 'aria-label': t('执行模式', 'Execution mode') },
@@ -1094,9 +2177,13 @@ function consoleView() {
         }, name))),
         editor, head(notebook, execute),
         head(title(t('输出', 'Output')), tool(t('复制输出', 'Copy output'), 'copy', () => copy(output.innerText))),
-        output, head(title(t('执行历史', 'History')), clear), history),
+        output, head(title(t('终端执行记录', 'Console history')), clear), history),
       fileBrowser(model)));
 }
+
+/* ==========================================================================
+ * Vault & Models
+ * ========================================================================== */
 
 const identities = new Map();
 
@@ -1156,7 +2243,7 @@ function secretCard(entry) {
   const username = entry.verifiedIdentity || identity?.username;
   const orgs = identity?.username === username ? identity?.orgs : null;
   return box('card stack wb-secret',
-    head(row(icon('key-round'), title(entry.name)), row(edit, remove)),
+    head(row(icon('key-round', 15), title(entry.name)), row(edit, remove)),
     box('wb-mask mono', el('span', {}, entry.key), el('span', {}, '••••••••')),
     hf ? head(username ? row(pill('@' + username, 'green'), orgs?.length ? note(orgs.join(' · ')) : null) :
       note(t('未验证', 'Not verified')), verify) : null,
@@ -1165,21 +2252,21 @@ function secretCard(entry) {
 
 function vaultView() {
   const sync = state.data.sessions.length > 0 && head(
-    row(icon('key-round'), title(t('自动注入', 'Auto-inject')), pill(state.data.vault.filter(v => v.autoInject).length)),
+    row(icon('shield-check', 15), note(t('本机 0600 加密存储 · 自动注入数：', 'Local 0600 vault · Auto-injected: ') + state.data.vault.filter(v => v.autoInject).length)),
     btn(t('同步到在线实例', 'Sync to active VMs'), 'refresh-cw', async () => {
       const { injectedSessions, keys } = await api('runtimes/inject-vault', {});
       if (injectedSessions) toast(t('已同步到 ' + injectedSessions + ' 个实例', 'VMs synced: ' + injectedSessions));
       else if (!keys.length && state.data.sessions.some(s => s.status === 'ready')) toast(t('没有可同步的密钥', 'No keys to sync'));
       else toast(t('没有就绪的实例', 'No VMs ready'));
-    }, 'blue-btn'));
+    }, 'blue-btn wb-btn-compact'));
   function section(hf) {
     const items = state.data.vault.filter(entry => (entry.category === 'huggingface') === hf);
     return box('stack wb-group',
-      head(title(hf ? 'Hugging Face' : t('环境密钥', 'Environment secrets')),
-        btn(hf ? t('添加令牌', 'Add token') : t('添加密钥', 'Add secret'), 'plus', () => secretEditor(hf), hf ? 'primary' : '')),
+      head(title(hf ? 'Hugging Face' : t('环境密钥 (W&B / API Keys)', 'Environment secrets')),
+        btn(hf ? t('添加令牌', 'Add token') : t('添加密钥', 'Add secret'), 'plus', () => secretEditor(hf), (hf ? 'primary' : '') + ' wb-btn-compact')),
       items.length ? box('wb-grid', items.map(secretCard)) :
-        empty(hf ? 'shield-check' : 'key-round', hf ? t('暂无 Hugging Face 令牌', 'No Hugging Face tokens') :
-          t('暂无环境密钥', 'No environment secrets')));
+        empty(hf ? 'shield-check' : 'key-round', hf ? t('未添加 Hugging Face 令牌', 'No Hugging Face tokens configured') :
+          t('未添加自定义环境变量密钥', 'No custom environment secrets configured')));
   }
   return box('stack wb-root wb-vault', sync, section(true), section(false));
 }

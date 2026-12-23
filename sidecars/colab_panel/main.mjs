@@ -102,6 +102,7 @@ function localSnapshot() {
 
 let cached = localSnapshot();
 let revision = 0;
+let dirtyAfterMutation = false;
 const pending = new Map();
 
 function refresh(params) {
@@ -127,7 +128,10 @@ function refresh(params) {
     const result = scrubObject({
       ...overview, settings, vault, jobs, downloadDir, proxyActive, offline: false, dormant: false, warming: false,
     });
-    if (current === revision) cached = result;
+    if (current === revision) {
+      cached = result;
+      dirtyAfterMutation = false;
+    }
     return result;
   })().catch(() => ({ ...(cached.accounts?.length || cached.jobs?.length ? cached : localSnapshot()), offline: true, warming: false }))
     .finally(() => { if (pending.get(key) === update) pending.delete(key); });
@@ -135,9 +139,11 @@ function refresh(params) {
   return update;
 }
 
-async function overview({ localOnly, force, accelerator, highMem }) {
-  if (force) return refresh({ force: true, accelerator, highMem });
-  const update = refresh({ localOnly: Boolean(localOnly), accelerator, highMem });
+async function overview({ localOnly, force, accelerator, highMem, panelVisible }) {
+  const vis = panelVisible !== undefined ? { panelVisible: Boolean(panelVisible) } : {};
+  if (force) return refresh({ force: true, accelerator, highMem, ...vis });
+  const update = refresh({ localOnly: Boolean(localOnly), accelerator, highMem, ...vis });
+  if (dirtyAfterMutation) return update;
   let timer;
   try {
     const response = await Promise.race([
@@ -147,13 +153,13 @@ async function overview({ localOnly, force, accelerator, highMem }) {
       }),
     ]);
     if (localOnly && !response.lastSync && !response.warming && !response.offline && !response.dormant) {
-      void refresh({ localOnly: false });
+      void refresh({ localOnly: false, ...vis });
     }
     return response;
   } finally { clearTimeout(timer); }
 }
 
-async function dispatch(data) {
+async function dispatch(data, signal) {
   if (!data || !Object.hasOwn(data, 'action')) invalid('Expected action');
   const { action, params = {} } = data;
   if (!params || typeof params !== 'object' || Array.isArray(params)) invalid('Expected object params');
@@ -163,27 +169,34 @@ async function dispatch(data) {
   if (action === 'wait' || action === 'inbox') {
     const ep = await runningEndpoint();
     if (!ep) {
-      if (action === 'wait') await new Promise(r => setTimeout(r, 1500));
+      if (action === 'wait') {
+        await new Promise(resolve => {
+          const t = setTimeout(resolve, 1500);
+          signal?.addEventListener('abort', () => { clearTimeout(t); resolve(); }, { once: true });
+        });
+      }
       return action === 'wait' ? { status: 'dormant', cursor: null, events: [] } : { events: [], cursor: null };
     }
     return request(ep, action, params, {
       timeoutMs: Math.max(60000, (params.timeoutSec || 0) * 1000 + 10000),
+      signal,
     });
   }
-  const result = await bridgeCall(action, params);
+  const result = await bridgeCall(action, params, signal ? { signal } : {});
   revision++;
+  dirtyAfterMutation = true;
   pending.clear();
   return result;
 }
 
-async function panel(data) {
+async function panel(data, signal) {
   const extra = [
     data?.action === 'vault/upsert' ? data.params?.value : undefined,
     data?.action === 'accounts/oauth-complete' ? data.params?.code : undefined,
     data?.params?.customClientConfig?.client_secret,
   ];
   try {
-    const body = await dispatch(data);
+    const body = await dispatch(data, signal);
     return { status: 200, body: JSON.stringify(scrubObject(body, extra)) };
   } catch (error) {
     const status = error.status >= 400 && error.status < 600 ? error.status : 502;
@@ -383,7 +396,9 @@ async function hosted() {
         return;
       }
       if (url.pathname !== '/api/panel') invalid('Not found', 404);
-      const { body, status } = await panel(data);
+      const ac = new AbortController();
+      res.on('close', () => { if (!res.writableEnded) ac.abort(); });
+      const { body, status } = await panel(data, ac.signal);
       send(status, body);
     } catch (error) {
       send(error.status || 500, JSON.stringify({ error: error.status ? error.message : 'Invalid request' }));
@@ -434,7 +449,9 @@ async function standalone(port) {
         if (size > limit) invalid('Request too large', 413);
         chunks.push(chunk);
       }
-      const { body, status } = await panel(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      const ac = new AbortController();
+      res.on('close', () => { if (!res.writableEnded) ac.abort(); });
+      const { body, status } = await panel(JSON.parse(Buffer.concat(chunks).toString('utf8')), ac.signal);
       answer(status, body);
     } catch (error) {
       answer(error.status || 400, JSON.stringify({ error: error.status ? error.message : 'Invalid request' }));

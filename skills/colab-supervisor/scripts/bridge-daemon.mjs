@@ -16,7 +16,7 @@ import { runningEndpoint } from '../../../lib/bridge-client.mjs';
 async function parameters(req, url) {
   if (req.method === 'GET') {
     const p = Object.fromEntries(url.searchParams);
-    for (const key of ['localOnly','force','peek','sniper','highMem']) {
+    for (const key of ['localOnly','force','peek','sniper','highMem','includeVerbose','panelVisible']) {
       if (key in p) p[key] = ['1','true'].includes(p[key]);
     }
     return p;
@@ -176,7 +176,7 @@ export function notifyDesktop(title, body, run = execFile) {
 }
 
 const LOGGED_EVENTS = new Set([
-  'sniper_won', 'sniper_failed', 'sniper_tier_limit', 'job_completed', 'job_failed',
+  'sniper_won', 'sniper_failed', 'job_completed', 'job_failed',
   'idle_warning', 'auto_stopped_idle', 'cleanup_failed', 'drive_consent',
 ]);
 

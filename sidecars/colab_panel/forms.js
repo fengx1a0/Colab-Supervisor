@@ -1,4 +1,4 @@
-import {state,t,el,btn,icon,iconBtn,pill,drawer,field,toggle,toast,api,mutate,refresh,confirmAction} from './ui.js';
+import {state,t,el,btn,icon,iconBtn,pill,drawer,closeDrawer,drawerModeTabs,field,toggle,toast,api,mutate,refresh,confirmAction} from './ui.js';
 
 const active=()=>state.data.accounts.find(a=>a.isActive);
 const section=(title,...children)=>el('section',{class:'form-section stack'},el('h3',{},title),children);
@@ -12,188 +12,641 @@ const columns=(...fields)=>el('div',{class:'fields'},fields);
 const link=(label,href)=>el('a',{class:'btn primary',href,target:'_blank',rel:'noopener noreferrer'},icon('external-link'),label);
 export const specs=['H100','A100_80G','G4','A100_40G','V6E1','L4','T4','V5E1','CPU'];
 const labels={H100:'H100',A100_80G:'A100 80G',G4:'G4',A100_40G:'A100 40G',V6E1:'v6e-1',L4:'L4',T4:'T4',V5E1:'v5e-1',CPU:'CPU',A100:'A100'};
-export const specLabel=s=>labels[s]||s;
-const memory=['80 GB','80 GB High-RAM','96 GB','40 GB','TPU v6e','24 GB','16 GB','TPU v5e','x86'];
+export function normalizeSpecToken(raw) {
+  const str=String(raw??'').trim().toUpperCase().replace(/-/g,'');
+  if(!str || str==='NONE' || str==='DEFAULT' || str==='CPU' || str==='ACCELERATOR_TYPE_UNSPECIFIED') return 'CPU';
+  if(str==='A10080G' || str==='A100_80') return 'A100_80G';
+  if(str==='A10040G' || str==='A100_40') return 'A100_40G';
+  return str;
+}
+export const specLabel=s=>{
+  const norm=normalizeSpecToken(s);
+  return labels[norm]||norm;
+};
+const memory=['80 GB','80 GB HM','96 GB','40 GB','TPU v6e','24 GB','16 GB','TPU v5e','x86'];
 const fixed=['H100','A100_80G','A100_40G','G4','L4','V6E1','V5E1'];
 const highMemFixed=['H100','G4','L4','V6E1','V5E1'];
 const fallbackRates=[29.4,13.1,12.35,9.59,3.43,2.73,1.32,3.43,0.07];
 export const rate=(spec,hm=false)=>{
-  if(spec==='A100_80G') return state.data.prices?.A100?.[1] ?? 13.1;
-  if(spec==='A100_40G') return state.data.prices?.A100?.[0] ?? 9.59;
-  return state.data.prices?.[spec]?.[Number(highMemFixed.includes(spec)||hm)] ?? fallbackRates[specs.indexOf(spec)] ?? 0;
+  const norm=normalizeSpecToken(spec);
+  if(norm==='A100_80G') return state.data.prices?.A100?.[1] ?? 13.1;
+  if(norm==='A100_40G') return state.data.prices?.A100?.[0] ?? 9.59;
+  if(norm==='CPU') return state.data.prices?.CPU?.[Number(Boolean(hm))] ?? (hm ? 0.15 : 0.07);
+  return state.data.prices?.[norm]?.[Number(highMemFixed.includes(norm)||hm)] ?? fallbackRates[specs.indexOf(norm)] ?? 0;
 };
+
+export const HARDWARE_SPECS = {
+  H100: {
+    id:'H100', kind:'gpu-top', icon:'circuit-board', tileMem:'80G HBM3',
+    tileArch:['Hopper 旗舰','Hopper Flagship'],
+    archBadge:['NVIDIA Hopper · SXM5 旗舰训练卡','NVIDIA Hopper · SXM5 Flagship'],
+    heroTitle:['H100 · 80GB HBM3','H100 · 80GB HBM3'],
+    fullName:'NVIDIA H100 80GB HBM3 (Google Cloud A3 High-GPU)',
+    tier:['Colab Pro+ / Pro','Colab Pro+ / Pro'],
+    queueRole:['阶段 1 旗舰并发池 (0.5s 高频竞速)','Stage 1 Flagship Race (0.5s probing)'],
+    vram:['80 GB','80 GB'], vramSub:['HBM3 · ECC 纠错','HBM3 · ECC'], vramPct:83,
+    bw:['3.35 TB/s','3.35 TB/s'], bwSub:['5120-bit HBM3 总线','5120-bit HBM3 bus'], bwPct:100,
+    compute:['989 TFLOPS','989 TFLOPS'], computeSub:['BF16 稠密 (FP8 1,979T)','BF16 dense (FP8 1,979T)'], computePct:100,
+    host:['26 核 vCPU','26 vCPU'], hostSub:['~230 GB 系统内存','~230 GB Host RAM'],
+    effStat:['33.6 TFLOPS / CU','33.6 TFLOPS / CU'], effPct:52,
+    precisions:['FP8','BF16','TF32','FP16','INT8'],
+    scenarios:[
+      ['大模型全参 / SFT','LLM Full / SFT'],
+      ['FlashAttention-3','FlashAttention-3'],
+      ['FP8 混合精度训练','FP8 Mixed Precision'],
+      ['3.35TB/s 超长上下文','3.35TB/s Long Context'],
+    ],
+  },
+  A100_80G: {
+    id:'A100_80G', kind:'gpu-top', icon:'circuit-board', tileMem:'80G HBM2e',
+    tileArch:['Ampere 大显存','Ampere 80G'],
+    archBadge:['NVIDIA Ampere · 80G 大显存主力','NVIDIA Ampere · 80G Workhorse'],
+    heroTitle:['A100 · 80GB HBM2e','A100 · 80GB HBM2e'],
+    fullName:'NVIDIA A100-SXM4-80GB (Google Cloud A2 UltraGPU)',
+    tier:['Colab Pro+ / Pro','Colab Pro+ / Pro'],
+    queueRole:['阶段 1 旗舰并发池 (严格校验 ≥70GB 防暗降)','Stage 1 Flagship Race (≥70GB verified)'],
+    vram:['80 GB','80 GB'], vramSub:['HBM2e · High-RAM','HBM2e · High-RAM'], vramPct:83,
+    bw:['2.04 TB/s','2.04 TB/s'], bwSub:['5120-bit HBM2e','5120-bit HBM2e'], bwPct:61,
+    compute:['312 TFLOPS','312 TFLOPS'], computeSub:['BF16 / FP16 稠密','BF16 / FP16 dense'], computePct:32,
+    host:['12 核 vCPU','12 vCPU'], hostSub:['~167 GB 系统内存','~167 GB Host RAM'],
+    effStat:['23.8 TFLOPS / CU','23.8 TFLOPS / CU'], effPct:42,
+    precisions:['BF16','TF32','FP16','FP64','INT8'],
+    scenarios:[
+      ['32B–70B LoRA / QLoRA','32B–70B LoRA / QLoRA'],
+      ['大 Batch 对比学习','Large-Batch Contrastive'],
+      ['FlashAttention-2','FlashAttention-2'],
+      ['高性价比 80G 训练','Cost-Effective 80G'],
+    ],
+  },
+  G4: {
+    id:'G4', kind:'gpu-top', icon:'circuit-board', tileMem:'96G GDDR7',
+    tileArch:['Blackwell 96G','Blackwell 96G'],
+    archBadge:['NVIDIA Blackwell · 96G 超大显存旗舰','NVIDIA Blackwell · 96G VRAM Leader'],
+    heroTitle:['G4 · RTX PRO 6000 Blackwell','G4 · RTX PRO 6000 Blackwell'],
+    fullName:'NVIDIA RTX PRO 6000 Blackwell Server Edition · 96 GB',
+    tier:['Colab Pro+ / Pro','Colab Pro+ / Pro'],
+    queueRole:['阶段 1 旗舰并发池 (Colab 单卡最大 96GB 显存)','Stage 1 Flagship Race (Max 96GB VRAM)'],
+    vram:['96 GB','96 GB'], vramSub:['GDDR7 · ECC (单卡之冠)','GDDR7 · ECC (Largest single GPU)'], vramPct:100,
+    bw:['1.60 TB/s','1.60 TB/s'], bwSub:['1,597 GB/s · 512-bit','1,597 GB/s · 512-bit'], bwPct:48,
+    compute:['503 TFLOPS','503 TFLOPS'], computeSub:['BF16 稠密 (稀疏 1.0 PFLOPS)','BF16 dense (1.0 PFLOPS sparse)'], computePct:51,
+    host:['48 核 vCPU','48 vCPU'], hostSub:['~177 GB 系统内存','~177 GB Host RAM'],
+    effStat:['40.7 TFLOPS / CU','40.7 TFLOPS / CU'], effPct:86,
+    precisions:['FP4','FP8','BF16','TF32','FP16'],
+    scenarios:[
+      ['96G 单卡装下 70B 模型','96G Fits 70B Models'],
+      ['48 核重度数据分片构建','48-Core Data Sharding'],
+      ['FP8 / FP4 高吞吐推理','FP8 / FP4 High-Throughput'],
+      ['高 CU 能效长时训练','High CU-Efficiency Runs'],
+    ],
+  },
+  A100_40G: {
+    id:'A100_40G', kind:'gpu-std', icon:'circuit-board', tileMem:'40G HBM2',
+    tileArch:['Ampere 经典','Ampere Classic'],
+    archBadge:['NVIDIA Ampere · 经典高带宽训练卡','NVIDIA Ampere · Classic High-BW GPU'],
+    heroTitle:['A100 · 40GB HBM2','A100 · 40GB HBM2'],
+    fullName:'NVIDIA A100-SXM4-40GB (Google Cloud A2 High-GPU)',
+    tier:['Colab Pro / Pro+','Colab Pro / Pro+'],
+    queueRole:['阶段 2 首选回退档 (10m 自动兜底 #1)','Stage 2 Primary Fallback (#1 tier)'],
+    vram:['40 GB','40 GB'], vramSub:['HBM2 · ECC','HBM2 · ECC'], vramPct:42,
+    bw:['1.56 TB/s','1.56 TB/s'], bwSub:['5120-bit HBM2','5120-bit HBM2'], bwPct:47,
+    compute:['312 TFLOPS','312 TFLOPS'], computeSub:['BF16 / FP16 稠密','BF16 / FP16 dense'], computePct:32,
+    host:['12 核 vCPU','12 vCPU'], hostSub:['~83.5 GB 系统内存','~83.5 GB Host RAM'],
+    effStat:['32.5 TFLOPS / CU','32.5 TFLOPS / CU'], effPct:50,
+    precisions:['BF16','TF32','FP16','INT8'],
+    scenarios:[
+      ['7B–14B SFT / LoRA','7B–14B SFT / LoRA'],
+      ['扩散模型 / ViT 微调','Diffusion / ViT Tuning'],
+      ['多模态特征预提取','Multimodal Feature Prep'],
+      ['成熟 CUDA 满血生态','Full CUDA Ecosystem'],
+    ],
+  },
+  V6E1: {
+    id:'V6E1', kind:'tpu', icon:'layers', tileMem:'32G HBM',
+    tileArch:['Trillium TPU','Trillium TPU'],
+    archBadge:['Google Trillium · 第六代高算力 TPU','Google Trillium · 6th-Gen Cloud TPU'],
+    heroTitle:['TPU v6e-1 · Trillium 32GB','TPU v6e-1 · Trillium 32GB'],
+    fullName:'Google Cloud TPU v6e-1 (Single-Chip Trillium Pod Slice)',
+    tier:['Colab Pro / Pro+','Colab Pro / Pro+'],
+    queueRole:['阶段 2 自动抉择队列 (兼容 JAX / XLA 自动入队)','Stage 2 Auto-TPU Queue (JAX / XLA)'],
+    vram:['32 GB','32 GB'], vramSub:['高速片上 HBM','High-speed on-chip HBM'], vramPct:33,
+    bw:['1.64 TB/s','1.64 TB/s'], bwSub:['1,638 GB/s HBM 带宽','1,638 GB/s HBM BW'], bwPct:49,
+    compute:['918 TFLOPS','918 TFLOPS'], computeSub:['BF16 MXU 峰值算力','BF16 MXU peak'], computePct:93,
+    host:['44 核 vCPU','44 vCPU'], hostSub:['~176 GB 系统内存','~176 GB Host RAM'],
+    effStat:['267.6 TFLOPS / CU','267.6 TFLOPS / CU'], effPct:100,
+    precisions:['BF16','FP8','INT8','FP32'],
+    scenarios:[
+      ['JAX / Flax / MaxText','JAX / Flax / MaxText'],
+      ['PyTorch / XLA 2.x','PyTorch / XLA 2.x'],
+      ['极致算力单价 (3.43 CU/h)','Peak TFLOPS/CU (3.43 CU/h)'],
+      ['Transformer 高吞吐预训练','High-Throughput Pretraining'],
+    ],
+  },
+  L4: {
+    id:'L4', kind:'gpu-std', icon:'circuit-board', tileMem:'24G GDDR6',
+    tileArch:['Ada 高能效','Ada Efficient'],
+    archBadge:['NVIDIA Ada Lovelace · 高能效微调与推理卡','NVIDIA Ada Lovelace · Efficient Tuning & Inference'],
+    heroTitle:['L4 · 24GB Ada Lovelace','L4 · 24GB Ada Lovelace'],
+    fullName:'NVIDIA L4 24GB (Google Cloud G2 Standard)',
+    tier:['Colab Pro / Pay-As-You-Go','Colab Pro / Pay-As-You-Go'],
+    queueRole:['阶段 2 主力兜底档 (库存充沛 · 低消耗)','Stage 2 Mainstay Fallback (High availability)'],
+    vram:['24 GB','24 GB'], vramSub:['GDDR6 · ECC','GDDR6 · ECC'], vramPct:25,
+    bw:['300 GB/s','300 GB/s'], bwSub:['192-bit + 48MB L2 缓存','192-bit + 48MB L2 cache'], bwPct:12,
+    compute:['121 TFLOPS','121 TFLOPS'], computeSub:['BF16 / FP16 稠密','BF16 / FP16 dense'], computePct:14,
+    host:['12 核 vCPU','12 vCPU'], hostSub:['~53 GB 系统内存','~53 GB Host RAM'],
+    effStat:['44.3 TFLOPS / CU','44.3 TFLOPS / CU'], effPct:74,
+    precisions:['FP8','BF16','TF32','FP16','INT8'],
+    scenarios:[
+      ['7B–8B QLoRA 微调','7B–8B QLoRA Fine-Tuning'],
+      ['vLLM / 批量评测推理','vLLM / Batch Evaluation'],
+      ['原生 BF16 + FlashAttn-2','Native BF16 + FlashAttn-2'],
+      ['低成本长时实验','Low-Burn Long Runs'],
+    ],
+  },
+  T4: {
+    id:'T4', kind:'gpu-std', icon:'circuit-board', tileMem:'16G GDDR6',
+    tileArch:['Turing 入门','Turing Entry'],
+    archBadge:['NVIDIA Turing · 经典轻量开发与推理卡','NVIDIA Turing · Entry Dev & Inference'],
+    heroTitle:['T4 · 16GB Turing','T4 · 16GB Turing'],
+    fullName:'NVIDIA Tesla T4 16GB (Google Cloud N1 Accelerator)',
+    tier:['Free / Pro 全档通用','Free / Pro Universal'],
+    queueRole:['阶段 2 保底 GPU 档 (最高可用性)','Stage 2 Safety-Net GPU (Highest availability)'],
+    vram:['16 GB','16 GB'], vramSub:['GDDR6 · ECC','GDDR6 · ECC'], vramPct:17,
+    bw:['320 GB/s','320 GB/s'], bwSub:['256-bit GDDR6','256-bit GDDR6'], bwPct:13,
+    compute:['65 TFLOPS','65 TFLOPS'], computeSub:['FP16 混合精度 (无原生 BF16)','FP16 Tensor (no native BF16)'], computePct:8,
+    host:['2–8 核 vCPU','2–8 vCPU'], hostSub:['12.7 / 51 GB 系统内存','12.7 / 51 GB Host RAM'],
+    effStat:['49.2 TFLOPS / CU','49.2 TFLOPS / CU'], effPct:78,
+    precisions:['FP16','INT8','FP32'],
+    scenarios:[
+      ['训练脚本冒烟联调','Smoke Testing & Debug'],
+      ['小模型 FP16 微调','Small Model FP16 Tuning'],
+      ['中小规模推理评测','Inference Benchmarks'],
+      ['1.32 CU/h 极低消耗','1.32 CU/h Ultra-Low Burn'],
+    ],
+  },
+  V5E1: {
+    id:'V5E1', kind:'tpu', icon:'layers', tileMem:'16G HBM',
+    tileArch:['TPU v5e','TPU v5e'],
+    archBadge:['Google TPU v5e · 轻量高带宽 XLA 芯片','Google TPU v5e · High-BW XLA Accelerator'],
+    heroTitle:['TPU v5e-1 · 16GB HBM','TPU v5e-1 · 16GB HBM'],
+    fullName:'Google Cloud TPU v5e-1 Single-Chip Accelerator',
+    tier:['Colab Pro / Free','Colab Pro / Free'],
+    queueRole:['阶段 2 末位 XLA 兜底档','Stage 2 Final XLA Fallback'],
+    vram:['16 GB','16 GB'], vramSub:['片上 HBM','On-chip HBM'], vramPct:17,
+    bw:['819 GB/s','819 GB/s'], bwSub:['HBM 高速访存 (T4 2.5 倍)','High-speed HBM (2.5x T4)'], bwPct:25,
+    compute:['197 TFLOPS','197 TFLOPS'], computeSub:['BF16 MXU 算力','BF16 MXU compute'], computePct:20,
+    host:['24 核 vCPU','24 vCPU'], hostSub:['~47 GB 系统内存','~47 GB Host RAM'],
+    effStat:['57.4 TFLOPS / CU','57.4 TFLOPS / CU'], effPct:82,
+    precisions:['BF16','INT8','FP32'],
+    scenarios:[
+      ['JAX 算子与流水线调试','JAX Kernel & Pipeline Dev'],
+      ['中小型 Transformer 训练','Medium Transformer Runs'],
+      ['819 GB/s 访存密集评测','819 GB/s Memory-Bound Eval'],
+      ['XLA 图编译验证','XLA Graph Verification'],
+    ],
+  },
+  CPU: {
+    id:'CPU', kind:'cpu', icon:'cpu', tileMem:'12.7–51G',
+    tileArch:['x86 通用机','x86 General'],
+    archBadge:['x86_64 通用云主机 · 零 GPU 配额消耗','x86_64 Cloud VM · Zero GPU Quota Usage'],
+    heroTitle:['Colab CPU VM · x86_64','Colab CPU VM · x86_64'],
+    fullName:'Google Cloud x86_64 Standard / High-RAM Instance',
+    tier:['全账号无限制可用','Available on All Accounts'],
+    queueRole:['纯 CPU 任务直开 (不占 GPU 并发槽位)','Direct CPU VM (0 GPU concurrency slots)'],
+    isCpuOnly:true,
+    vram:['12.7 / 51 GB','12.7 / 51 GB'], vramSub:['标准 / High-RAM 主机内存','Standard / High-RAM'],
+    bw:['~50 GB/s','~50 GB/s'], bwSub:['DDR4 / DDR5 系统内存','DDR4 / DDR5 Host RAM'],
+    compute:['AVX-512','AVX-512'], computeSub:['通用多核向量指令集','x86_64 SIMD Vector ISA'],
+    host:['2–8 核 vCPU','2–8 vCPU'], hostSub:['~108 GB 云端磁盘','~108 GB Cloud Disk'],
+    cpuBench:[
+      {label:['主机内存上限','Host RAM Capacity'], stat:['最高 51 GB High-RAM','Up to 51 GB High-RAM'], pct:53, color:'#0284c7'},
+      {label:['多核向量指令','Multi-Core Vector'], stat:['2–8 vCPU · AVX-512','2–8 vCPU · AVX-512'], pct:38, color:'#6366f1'},
+      {label:['并发槽位独立性','GPU Slot Independence'], stat:['不占 GPU 并发上限','Zero GPU Slot Usage'], pct:100, color:'#0ea5e9'},
+      {label:['驻留成本优势','Low-Burn Efficiency'], stat:['0.07 CU/hr 超长续航','0.07 CU/hr Ultra-Low Burn'], pct:98, color:'#10b981'},
+    ],
+    precisions:['FP32','FP64','BF16 (AVX)','INT8'],
+    scenarios:[
+      ['大规模语料分词与分片','Dataset Tokenizing & Shards'],
+      ['Google Drive 归档整理','Google Drive Archiving'],
+      ['数据下载与校验流水线','Download & Checksum ETL'],
+      ['0.07 CU/h 极低成本驻留','0.07 CU/h Long-Lived Host'],
+    ],
+  },
+};
+
+export function openSpecDetail(initialSpec='G4') {
+  closeDrawer();
+  let curKey = HARDWARE_SPECS[initialSpec] ? initialSpec : 'G4';
+  const panel = el('dialog', { id:'drawer', class:'spec-inspector-drawer', 'aria-label':t('算力规格详情','Hardware Spec Inspector') });
+
+  const headTitle = el('div', { class:'dr-head-title row' });
+  const headBar = el('div', { class:'drawer-head between' }, headTitle, iconBtn(t('关闭','Close'), 'x', closeDrawer));
+  const switcherBar = el('div', { class:'quick-switcher', role:'tablist', 'aria-label':t('快速切换算力规格','Quick switch accelerator') });
+  const bodyHost = el('div', { class:'drawer-body spec-dr-body stack' });
+  const footHost = el('div', { class:'drawer-foot spec-dr-foot' });
+
+  function renderInspector() {
+    const meta = HARDWARE_SPECS[curKey] || HARDWARE_SPECS.G4;
+    const curRate = rate(curKey);
+    const isTpu = meta.kind === 'tpu';
+    const isCpu = Boolean(meta.isCpuOnly);
+    const acct = active() || state.data.accounts?.find(a => a.lastCcu?.currentBalance != null);
+    const bal = acct?.lastCcu?.currentBalance;
+    const hasRunway = Number.isFinite(bal) && bal > 0 && curRate > 0;
+    const runwayHours = hasRunway ? (bal / curRate).toFixed(1) : null;
+
+    headTitle.replaceChildren(
+      icon(meta.icon, 16),
+      el('span', {}, t('算力规格详情 · ', 'Hardware Specs · ') + specLabel(curKey)),
+    );
+
+    switcherBar.replaceChildren(...specs.map(k => el('button', {
+      type:'button',
+      role:'tab',
+      class:'qs-chip' + (k === curKey ? ' active' : ''),
+      'aria-selected':String(k === curKey),
+      onclick:() => {
+        if (curKey !== k) {
+          curKey = k;
+          renderInspector();
+        }
+      },
+    }, specLabel(k))));
+
+    const heroCard = el('div', { class:'hero-a' + (isTpu ? ' is-tpu' : isCpu ? ' is-cpu' : '') },
+      el('div', { class:'hero-badges between' },
+        el('span', { class:'arch-badge' }, t(...meta.archBadge)),
+        el('span', { class:'tier-badge' }, el('span', { class:'dot' }), t(...meta.tier))),
+      el('div', {},
+        el('div', { class:'hero-model-name' }, t(...meta.heroTitle)),
+        el('div', { class:'hero-full-model' }, meta.fullName)),
+      el('div', { class:'burn-runway-bar between' },
+        el('div', { class:'burn-price' }, curRate.toFixed(2), ' ', el('small', {}, 'CU / hr')),
+        hasRunway
+          ? el('div', { class:'burn-runway-note' },
+              t('当前余额约可跑 ', 'Est. runway '),
+              el('strong', {}, runwayHours + t(' 小时', ' hrs')))
+          : el('div', { class:'burn-runway-note' }, t(...meta.queueRole))));
+
+    const matrixCells = isCpu
+      ? [
+          [t('主机系统内存', 'Host Memory'), t(...meta.vram), t(...meta.vramSub)],
+          [t('内存访存带宽', 'Memory Bandwidth'), t(...meta.bw), t(...meta.bwSub)],
+          [t('多核向量指令', 'Vector Compute'), t(...meta.compute), t(...meta.computeSub)],
+          [t('宿主机 CPU / 磁盘', 'Host vCPU / Disk'), t(...meta.host), t(...meta.hostSub)],
+        ]
+      : [
+          [t('显存 / HBM 容量', 'VRAM / HBM Capacity'), t(...meta.vram), t(...meta.vramSub)],
+          [t('显存带宽', 'Memory Bandwidth'), t(...meta.bw), t(...meta.bwSub)],
+          [t('峰值张量算力', 'Peak Tensor Compute'), t(...meta.compute), t(...meta.computeSub)],
+          [t('宿主机 CPU / 内存', 'Host vCPU / RAM'), t(...meta.host), t(...meta.hostSub)],
+        ];
+
+    const bentoGrid = el('div', { class:'bento-2x2' },
+      matrixCells.map(([lbl, val, sub]) => el('div', { class:'bento-cell' },
+        el('div', { class:'bento-lbl' }, lbl),
+        el('div', { class:'bento-val' }, val),
+        el('div', { class:'bento-sub' }, sub))));
+
+    const benchRows = isCpu
+      ? meta.cpuBench.map(r => ({
+          name: t(...r.label),
+          statNode: el('span', { class:'bench-stat' }, t(...r.stat)),
+          pct: r.pct,
+          color: r.color,
+        }))
+      : [
+          {
+            name: t('显存容量', 'VRAM / HBM'),
+            statNode: el('span', { class:'bench-stat' }, t(...meta.vram), ' ', el('em', {}, '/ 96 GB')),
+            pct: meta.vramPct,
+            color: '#0284c7',
+          },
+          {
+            name: t('BF16 / FP16 算力', 'BF16 / FP16 Compute'),
+            statNode: el('span', { class:'bench-stat' }, t(...meta.compute), ' ', el('em', {}, '/ 989 TFLOPS')),
+            pct: meta.computePct,
+            color: '#6366f1',
+          },
+          {
+            name: t('访存带宽', 'Memory Bandwidth'),
+            statNode: el('span', { class:'bench-stat' }, t(...meta.bw), ' ', el('em', {}, '/ 3.35 TB/s')),
+            pct: meta.bwPct,
+            color: '#0ea5e9',
+          },
+          {
+            name: t('每 CU 算力性价比', 'Compute per CU'),
+            statNode: el('span', { class:'bench-stat' }, t(...meta.effStat)),
+            pct: meta.effPct,
+            color: '#10b981',
+          },
+        ];
+
+    const benchCard = el('div', { class:'bench-card' },
+      el('div', { class:'sec-caption between' },
+        el('span', {}, isCpu ? t('主机特性与成本定位', 'Host Profile & Burn Efficiency') : t('性能与能效水位', 'Capability & CU Efficiency')),
+        el('span', {}, isCpu ? t('零 GPU 槽位占用', 'Zero GPU Quota') : t('对比 Colab 单卡上限', 'vs. Colab Single-Card Max'))),
+      ...benchRows.map(r => el('div', { class:'bench-row' },
+        el('div', { class:'bench-top between' }, el('span', { class:'bench-name' }, r.name), r.statNode),
+        el('div', { class:'bench-track' }, el('div', { class:'bench-fill', style:{ width:r.pct + '%', background:r.color } })))));
+
+    const tagsCard = el('div', { class:'tag-group-card' },
+      el('div', { class:'spec-queue-strip between' },
+        el('span', { class:'spec-queue-lbl' }, '⚡ ' + t('调度队列定位', 'Queue Role')),
+        el('span', { class:'spec-queue-val' }, t(...meta.queueRole))),
+      el('div', { class:'tag-row' },
+        el('span', { class:'tag-row-lbl' }, t('适用场景', 'Best-Fit Workloads')),
+        el('div', { class:'pill-wrap' },
+          meta.scenarios.map(pair => el('span', { class:'cap-pill ' + (isTpu ? 'violet' : 'accent') }, t(...pair))))),
+      el('div', { class:'tag-row' },
+        el('span', { class:'tag-row-lbl' }, t('硬件加速精度支持', 'Supported Precisions')),
+        el('div', { class:'pill-wrap' },
+          meta.precisions.map(p => el('span', { class:'cap-pill mono' }, p)))));
+
+    bodyHost.replaceChildren(heroCard, bentoGrid, benchCard, tagsCard);
+
+    footHost.replaceChildren(
+      btn(t('抢占并提交任务', 'Snipe & run job'), 'play', () => state.openTraining?.({ accelerator: curKey }), 'blue-btn'),
+      btn(t('立即分配 / 抢占此卡', 'Allocate this card'), 'zap', () => openCreate(curKey), 'primary'),
+    );
+  }
+
+  renderInspector();
+  panel.append(el('div', { class:'spec-dr-shell' }, headBar, switcherBar, bodyHost, footHost));
+  panel.addEventListener('click', e => { if (e.target === panel) closeDrawer(); });
+  panel.addEventListener('close', () => panel.remove(), { once:true });
+  document.body.append(panel);
+  panel.showModal();
+  return panel;
+}
 
 export function allocationFields(context='create',preset) {
   const {settings:s}=state.data, q=s.sniper || {};
+  const validSpecSet=new Set(specs);
   const topSet=new Set(['H100','A100_80G','G4','A100']);
   const tpuSet=new Set(['V6E1','V5E1']);
   const defaultChain=['H100','A100_80G','G4','A100_40G','V6E1','L4','T4','V5E1'];
-  let selected=preset||s.defaultAccelerator||'H100';
-  const savedChain=q.specs?.length>1
-    ? q.specs.flatMap(x=>x==='A100'?['A100_80G','A100_40G']:[x])
-    : [...defaultChain];
-  const chain=[...new Set(savedChain)];
-  const initialMode=preset?'strict':(q.mode||'fallback');
+  const defaultGpuChain=['H100','A100_80G','G4','A100_40G','L4','T4'];
+  const normalizeSpec=x=>{
+    const n=normalizeSpecToken(x);
+    return n==='A100'?'A100_80G':n;
+  };
+  const normPreset=preset!=null && String(preset).trim()!=='' ? normalizeSpec(preset) : undefined;
+  let selected=validSpecSet.has(normPreset)
+    ? normPreset
+    : (validSpecSet.has(normalizeSpec(s.defaultAccelerator)) ? normalizeSpec(s.defaultAccelerator) : 'H100');
+  const hasSavedFallbackSpecs=Array.isArray(q.specs) && q.specs.length>0 && (q.mode!=='strict' || q.specs.length>1);
+  const normalizedSaved=hasSavedFallbackSpecs
+    ? [...new Set(q.specs.flatMap(x=>{
+        const n=normalizeSpecToken(x);
+        return n==='A100'?['A100_80G','A100_40G']:[n];
+      }).filter(x=>validSpecSet.has(x)))]
+    : [];
+  const chain=normalizedSaved.length ? normalizedSaved : [...defaultChain];
+  const initialMode=(context==='create' && normPreset==='CPU')
+    ? 'now'
+    : (normPreset ? 'strict' : (q.mode || 'fallback'));
   const mode=select(initialMode,{
     fallback:t('旗舰并发抢占 + 按序逐级兜底 (默认)','Top-tier parallel race + sequential fallback (default)'),
-    strict:t('死磕指定单卡','Strict · single card only'),
+    strict:t('仅抢指定单卡','Strict · single card only'),
     ...(context==='create'?{now:t('单次立即建机 · 不排队','Create once · no retry')}:{})
   });
-  const initialTpu=q.tpuPolicy||(typeof q.includeTpu==='boolean'?(q.includeTpu?'include':'exclude'):'auto');
+  const rawTpu=['auto','include','exclude'].includes(q.tpuPolicy)
+    ? q.tpuPolicy
+    : (typeof q.includeTpu==='boolean'?(q.includeTpu?'include':'exclude'):'auto');
+  let initialTpu=(normPreset && tpuSet.has(normPreset) && rawTpu==='exclude')?'include':rawTpu;
+  if(initialTpu==='exclude') {
+    const gpuOnly=chain.filter(sp=>!tpuSet.has(sp));
+    chain.splice(0,chain.length,...(gpuOnly.length?gpuOnly:defaultGpuChain));
+  } else if(normPreset && tpuSet.has(normPreset) && rawTpu==='exclude' && !chain.includes(normPreset)) {
+    chain.push(normPreset);
+  } else if(normalizedSaved.length && !chain.some(sp=>tpuSet.has(sp)) && initialTpu==='include') {
+    initialTpu='exclude';
+  }
   const tpu=select(initialTpu,{
-    auto:t('根据当前任务自动抉择 (默认)','Auto-decide by current task (default)'),
-    include:t('放入 TPU 队列 (v6e-1 / v5e-1)','Include TPU in queue (v6e-1 / v5e-1)'),
-    exclude:t('不放入 TPU (仅 NVIDIA GPU)','Exclude TPU (NVIDIA GPU only)')
+    auto:t('按任务自动抉择 TPU (默认)','Auto-decide TPU by task (default)'),
+    include:t('放入 TPU 队列 (v6e-1 / v5e-1)','Include TPU (v6e-1 / v5e-1)'),
+    exclude:t('仅 NVIDIA GPU (不含 TPU)','NVIDIA GPU only (exclude TPU)')
   });
   const grid=el('div',{class:'spec-grid'}),preview=el('div',{class:'cost-preview'}),
-    capAlert=el('div',{class:'alloc-warn stack',hidden:true}),
-    order=el('div',{class:'chain'}),stageHint=el('div',{class:'small muted'}),hint=el('small',{class:'muted'});
-  const hm=switcher('High-RAM',!!q.highMem,draw);
+    capAlert=el('div',{class:'alloc-warn between',hidden:true}),
+    order=el('div',{class:'chain'}),stageHint=el('div',{class:'small muted'});
+  let userHm=!!q.highMem;
+  const hm=switcher('High-RAM',userHm,checked=>{
+    if(!hm.input.disabled) userHm=Boolean(checked);
+    draw();
+  });
+  const hint=el('small',{class:'muted'});
   const initTopMin=q.topTierMinutes??(q.perSpecWaitSec?+(q.perSpecWaitSec/60).toFixed(2):15);
   const initStepMin=q.fallbackStepMinutes??(q.fallbackStepWaitSec?+(q.fallbackStepWaitSec/60).toFixed(2):10);
   const topMin=number(initTopMin,0.01,null,'any'),stepMin=number(initStepMin,0.01,null,'any'),
     poll=number(q.pollIntervalSec??0.5,0.25,300,0.05),
     workers=number(q.singleSpecWorkers??2,1,4,1),min=number(q.minVramGb??0,0,1024,0.5);
   const race=switcher(t('多账号并发抢卡','Race across accounts'),!!q.multiAccountRace);
-  const topLabel=el('span',{},t('H100 + A100 80G + G4 抢占时长 (分钟)','H100 + A100 80G + G4 duration (min)'));
-  const stepField=field(t('后续其他卡单档时长 (分钟)','Each fallback tier duration (min)'),stepMin);
-  const tpuField=field(t('是否将 TPU (v6e-1 / v5e-1) 放入队列','Include TPU (v6e-1 / v5e-1) in queue'),tpu);
-  const chainGroup=el('div',{class:'stack'},
-    el('strong',{},t('抢占阶段与兜底顺序','Stages & fallback order')),stageHint,order);
+  const topLabel=el('span',{},t('阶段 1 并发时长 (分钟)','Stage 1 race (min)'));
+  const stepField=field(t('阶段 2 单档时长 (分钟)','Fallback tier (min)'),stepMin);
+  const tpuField=field(t('TPU 入队策略','TPU queue policy'),tpu);
+
+  const advSummary=el('summary',{},t('队列顺序与高级参数','Queue order & advanced options'));
+  const chainBlock=el('div',{class:'stack'},stageHint,order);
+  const advDetails=el('details',{class:'alloc-details'},
+    advSummary,
+    el('div',{class:'stack'},
+      chainBlock,
+      columns(field(t('探测步调 (s)','Probe cadence (s)'),poll),
+        field(t('单卡并发路数','Workers / spec'),workers)),
+      columns(field(t('最低显存 (GB)','Min VRAM (GB)'),min),
+        el('div',{class:'row',style:{alignSelf:'end',paddingBottom:'6px'}},hm.node,hint))));
+
   const queue=el('div',{class:'stack'},
     columns(el('label',{class:'field'},topLabel,topMin),stepField),
-    tpuField,
-    chainGroup,
-    columns(field(t('高频探测步调 (s)','Probe cadence (s)'),poll),
-      field(t('单卡并发路数','Workers / spec'),workers)),
-    race.node);
-  function effectiveChain() {
-    if(mode.value!=='fallback') return [selected];
-    if(tpu.value==='exclude') return chain.filter(s=>!tpuSet.has(s));
-    if(tpu.value==='include') {
-      const out=[...chain];
-      if(!out.includes('V6E1')) {
-        const i40=out.indexOf('A100_40G'), iL4=out.indexOf('L4');
-        if(i40>=0) out.splice(i40+1,0,'V6E1');
-        else if(iL4>=0) out.splice(iL4,0,'V6E1');
-        else out.push('V6E1');
-      }
-      if(!out.includes('V5E1')) out.push('V5E1');
-      return out;
+    columns(tpuField,el('div',{class:'row',style:{alignSelf:'end',paddingBottom:'6px'}},race.node)));
+
+  function insertDefaultTpus() {
+    if(!chain.includes('V6E1')) {
+      const i40=chain.indexOf('A100_40G'), iL4=chain.indexOf('L4');
+      if(i40>=0) chain.splice(i40+1,0,'V6E1');
+      else if(iL4>=0) chain.splice(iL4,0,'V6E1');
+      else chain.push('V6E1');
     }
-    return [...chain];
+    if(!chain.includes('V5E1')) chain.push('V5E1');
   }
+
   function draw() {
     const fallback=mode.value==='fallback', a=active(), c=a?.lastCcu;
-    const eff=effectiveChain();
-    const head=fallback?(eff[0]||chain[0]):selected;
+    const activeSpecs=fallback?chain:[selected];
+    const head=fallback?(chain[0]||selected):selected;
     hm.input.disabled=fixed.includes(head);
-    if (hm.input.disabled) hm.input.checked=false;
-    hint.textContent=hm.input.disabled?t('该规格内存档位已固定','Memory shape is fixed for this tier'):'';
-    chainGroup.hidden=!fallback;
+    hm.input.checked=hm.input.disabled
+      ? (head==='A100_80G' || highMemFixed.includes(head))
+      : userHm;
+    hint.textContent=hm.input.disabled?t('固定档','Fixed'):'';
+    chainBlock.hidden=!fallback;
     stepField.hidden=!fallback;
     tpuField.hidden=!fallback;
     topLabel.textContent=fallback
-      ? t('H100 + A100 80G + G4 并发时长 (分钟)','H100 + A100 80G + G4 race (min)')
-      : t('指定单卡抢占时长 (分钟)','Single-card queue duration (min)');
+      ? t('阶段 1 并发时长 (分钟)','Stage 1 race (min)')
+      : t('单卡排队时长 (分钟)','Queue duration (min)');
     queue.hidden=mode.value==='now';
+
     grid.replaceChildren(...specs.map((spec,i)=>{
-      const index=eff.indexOf(spec);
+      const index=chain.indexOf(spec);
       const chosen=fallback?index>=0:selected===spec;
       const baseAcc=spec.startsWith('A100')?'A100':spec;
       const eligible=spec==='CPU'?true:(spec.startsWith('V')?c?.eligibleTpus:c?.eligibleGpus)?.includes(baseAcc);
-      return el('button',{type:'button',class:'spec'+(chosen?' chosen':''),'aria-pressed':String(chosen),onclick:()=>{
-        if (!fallback) selected=spec;
-        else {
-          if(tpuSet.has(spec) && tpu.value==='exclude') tpu.value='include';
-          const ci=chain.indexOf(spec);
-          if(ci<0) chain.push(spec);
-          else if(chain.length>1) chain.splice(ci,1);
+      const dotTitle=eligible==null?'':(eligible?t('账号可用配额','Eligible on account'):t('配额待确认','Quota unverified'));
+      return el('button',{
+        type:'button',
+        class:'spec'+(chosen?' chosen':''),
+        'aria-pressed':String(chosen),
+        title:specLabel(spec)+' · '+memory[i]+(dotTitle?' · '+dotTitle:''),
+        onclick:()=>{
+          if (!fallback) {
+            selected=spec;
+          } else {
+            const ci=chain.indexOf(spec);
+            if(ci<0) {
+              chain.push(spec);
+              if(tpuSet.has(spec) && tpu.value==='exclude') tpu.value='include';
+            } else if(chain.length>1) {
+              chain.splice(ci,1);
+              if(!chain.some(sp=>tpuSet.has(sp))) tpu.value='exclude';
+            } else {
+              toast(t('至少需保留 1 张候选算力卡','Keep at least 1 accelerator selected'),'',{dedupKey:'min-spec'});
+              return;
+            }
+          }
+          draw();
         }
-        draw();
-      }},el('div',{class:'between'},el('strong',{},specLabel(spec)),fallback&&chosen?pill(index+1,'blue'):chosen&&icon('check',14)),
-      el('small',{},memory[i]),el('span',{},rate(spec,hm.input.checked).toFixed(2)+' CU/h'),
-      eligible!=null && pill(eligible?t('可用','Eligible'):t('配额待确认','Check quota'),eligible?'green':'amber'));
+      },
+      el('div',{class:'between'},
+        el('span',{class:'row spec-head'},
+          eligible!=null && el('span',{class:'spec-dot '+(eligible?'ok':'warn'),title:dotTitle}),
+          el('strong',{},specLabel(spec))),
+        fallback&&chosen
+          ? el('span',{class:'spec-rank'},String(index+1))
+          : chosen&&icon('check',13)),
+      el('div',{class:'between spec-meta'},
+        el('small',{},memory[i]),
+        el('span',{class:'spec-rate'},rate(spec,userHm).toFixed(2)+' CU/h')));
     }));
+
     let lead=0;
-    while(fallback && lead<eff.length && topSet.has(eff[lead])) lead++;
-    const par=lead>=2?eff.slice(0,lead):[], seq=lead>=2?eff.slice(lead):eff;
+    while(fallback && lead<chain.length && topSet.has(chain[lead])) lead++;
+    const par=lead>=2?chain.slice(0,lead):[], seq=lead>=2?chain.slice(lead):chain;
     const tm=+topMin.value||15, sm=+stepMin.value||10;
-    const totalMin=fallback?(par.length?tm+seq.length*sm:eff.length*tm):tm;
-    stageHint.textContent=fallback
+    const totalMin=fallback?(par.length?tm+seq.length*sm:chain.length*tm):tm;
+
+    advSummary.textContent = fallback
       ? (par.length
-          ? t('阶段 1 并发 (','Stage 1 parallel (')+tm+t(' 分钟)：','m): ')+par.map(specLabel).join(' + ')+
-            (seq.length?t('  →  阶段 2 逐级兜底 (每档 ','  →  Stage 2 fallback (')+sm+t(' 分钟)：','m each): ')+
-              seq.map(x=>specLabel(x)+(tpuSet.has(x)&&tpu.value==='auto'?t('(自动)','(auto)'):'')).join(' → '):'')+
-            t(' · 总上限 ',' · Total ')+Number(totalMin.toFixed(2))+t(' 分钟',' min')
-          : t('逐级尝试 (每档 ','Sequential (')+sm+t(' 分钟)：','m): ')+eff.map(specLabel).join(' → '))
+          ? t(`队列与高级参数 · 并发 ${par.map(specLabel).join('/')} (${tm}m) → 兜底 ${seq.length} 档 (${sm}m · 共 ${Number(totalMin.toFixed(1))}m)`,
+              `Queue & advanced · Race ${par.map(specLabel).join('/')} (${tm}m) → ${seq.length} fallbacks (${sm}m · ${Number(totalMin.toFixed(1))}m total)`)
+          : t(`队列与高级参数 · 逐级 ${chain.length} 档 (共 ${Number(totalMin.toFixed(1))}m)`,
+              `Queue & advanced · ${chain.length} tiers (${Number(totalMin.toFixed(1))}m total)`))
+      : t('高级参数（显存下限 / 探测步调 / High-RAM）','Advanced (Min VRAM / Cadence / High-RAM)');
+
+    stageHint.textContent=fallback && par.length
+      ? t(`⚡ 并发 (${tm}m)：${par.map(specLabel).join(' + ')} → 兜底 (${sm}m/档)：${seq.map(specLabel).join(' → ')}`,
+          `⚡ Parallel (${tm}m): ${par.map(specLabel).join(' + ')} → Fallback (${sm}m): ${seq.map(specLabel).join(' → ')}`)
       : '';
-    order.replaceChildren(...eff.map((spec,i)=>el('div',{class:'row'},
-      (par.length && i<lead?'⚡ ':'')+(i+1)+'. '+specLabel(spec)+' ('+(par.length&&i<lead?tm:sm)+'m'+
-      (tpuSet.has(spec)&&tpu.value==='auto'?t(' · 按任务自动',' · auto'):'')+')',
+
+    order.replaceChildren(...chain.map((spec,i)=>el('div',{class:'row'},
+      (par.length && i<lead?'⚡ ':'')+(i+1)+'. '+specLabel(spec)+' ('+(par.length?(i<lead?tm:sm):tm)+'m)',
       i>0&&iconBtn(t('上移','Move up'),'arrow-up',()=>{
-        const ci=chain.indexOf(spec), pi=chain.indexOf(eff[i-1]);
-        if(ci>=0&&pi>=0){[chain[ci],chain[pi]]=[chain[pi],chain[ci]];draw();}
+        [chain[i-1],chain[i]]=[chain[i],chain[i-1]];
+        draw();
       }),
-      i<eff.length-1&&iconBtn(t('下移','Move down'),'arrow-down',()=>{
-        const ci=chain.indexOf(spec), ni=chain.indexOf(eff[i+1]);
-        if(ci>=0&&ni>=0){[chain[ci],chain[ni]]=[chain[ni],chain[ci]];draw();}
+      i<chain.length-1&&iconBtn(t('下移','Move down'),'arrow-down',()=>{
+        [chain[i],chain[i+1]]=[chain[i+1],chain[i]];
+        draw();
       }))));
-    const cost=rate(head,hm.input.checked);
-    preview.replaceChildren(el('strong',{},(par.length?par.map(specLabel).join(' + '):specLabel(head))+' · '+cost.toFixed(2)+' CU/hr'),
-      el('span',{},c?.currentBalance!=null?t('预计可跑 ','Approx. ')+(c.currentBalance/cost).toFixed(1)+' h':
-        t('余额未知','Balance unavailable')));
+
+    const cost=rate(head,userHm);
+    preview.replaceChildren(
+      el('strong',{},(par.length?par.map(specLabel).join(' + '):specLabel(head))+' · '+cost.toFixed(2)+' CU/hr'),
+      el('span',{},c?.currentBalance!=null?t('约可跑 ','~')+(c.currentBalance/cost).toFixed(1)+' h':
+        t('余额待同步','Balance pending')));
 
     if(context==='settings') {
       capAlert.hidden=true;
     } else {
       const acctSessions=(state.data.sessions||[]).filter(x=>a && x.accountId===a.id);
       const activeCount=Math.max(c?.assignmentsCount||0,acctSessions.length);
-      const wantsGpu=eff.some(sp=>sp!=='CPU' && !tpuSet.has(sp));
-      const wantsFlagship=eff.some(sp=>topSet.has(sp) || sp==='A100_40G');
+      const wantsGpu=activeSpecs.some(sp=>sp!=='CPU' && !tpuSet.has(sp));
+      const wantsFlagship=activeSpecs.some(sp=>topSet.has(sp) || sp==='A100_40G');
       const ineligibleFlagships=(c?.eligibleGpus?.length)
-        ? eff.filter(sp=>(topSet.has(sp)||sp==='A100_40G') && !c.eligibleGpus.includes(sp.startsWith('A100')?'A100':sp))
+        ? activeSpecs.filter(sp=>(topSet.has(sp)||sp==='A100_40G') && !c.eligibleGpus.includes(sp.startsWith('A100')?'A100':sp))
         : [];
       if(activeCount>=1 && wantsGpu && !race.input.checked) {
         const activeNames=acctSessions.map(x=>x.hardware?.gpuName||specLabel(x.accelerator)).join(t('、', ', '));
+        const isJobCtx=context==='job';
+        const tip=t(
+          (activeNames?`在线实例：${activeNames}。`:'')+'Colab Pro+ 宽松时段可并行 3–4 张 GPU，高峰期 Google 可能动态收紧至 1 张并返回 HTTP 412；CPU / TPU 拥有独立并发池，即使 GPU 达上限仍可并行开启。'+(isJobCtx?'后台任务遇 412 将每 15s 自动等待空位释放。':'交互分配遇 412 将立即跳过受限档并尝试其余可用规格。'),
+          (activeNames?`Active: ${activeNames}. `:'')+'Colab Pro+ allows up to 3–4 concurrent GPUs off-peak, but Google dynamically throttles to 1 during peak load (HTTP 412). CPU / TPU have independent concurrency pools and can still run in parallel even when GPUs hit 412.',
+        );
         capAlert.hidden=false;
         capAlert.replaceChildren(
-          el('div',{class:'row'},icon('shield-alert',15),
-            el('strong',{},t(`并发槽位提示：当前账号已有 ${activeCount} 张实例在线`,`Concurrency notice: ${activeCount} VM(s) currently active`))),
-          el('span',{class:'small'},t(
-            (activeNames?`在线实例：${activeNames}。`:'')+'Colab Pro+ 宽松时段最多可并行 3–4 张旗舰 GPU（A100×2 + H100 + G4），但在高峰期或重度负载后 Google 后端可能动态限流至 1 张并返回 HTTP 412（会话太多）。提交后若遇 412 将每 15 秒自动等待在跑任务释放槽位。',
-            (activeNames?`Active: ${activeNames}. `:'')+'Colab Pro+ allows up to 3–4 concurrent GPUs off-peak, but Google dynamically throttles concurrent GPUs down to 1 during peak demand (HTTP 412). Submitting will wait every 15s for a freed slot if capped.',
-          )));
+          el('span',{class:'row alloc-warn-text'},icon('shield-alert',14),
+            isJobCtx
+              ? t(`已有 ${activeCount} 张实例在线 · GPU 遇 412 每 15s 等空位（CPU/TPU 可并行）`,
+                  `${activeCount} VM(s) active · Waits every 15s on GPU 412 (CPU/TPU independent)`)
+              : t(`已有 ${activeCount} 张实例在线 · CPU / TPU 拥有独立并发池可随时并行开启`,
+                  `${activeCount} VM(s) active · CPU / TPU use independent pools & run concurrently`)),
+          el('span',{class:'help-tip',title:tip},icon('circle-help',13)));
       } else if(wantsFlagship && ineligibleFlagships.length>0) {
-        const names=[...new Set(ineligibleFlagships.map(specLabel))].join(' / ');
+        const names=[...new Set(ineligibleFlagships.map(specLabel))].join('/');
+        const tip=fallback
+          ? t('抢占时若触发配额上限 (HTTP 400)，系统将自动跳过并继续抢占队列中其余可用卡型。','If quota is denied (HTTP 400), Sniper automatically skips to remaining fallback tiers.')
+          : t('单卡模式下若该卡无配额将直接退出，建议切换为“旗舰并发 + 逐级兜底”模式。','Strict mode fails immediately if quota is denied; consider Fallback mode.');
         capAlert.hidden=false;
         capAlert.replaceChildren(
-          el('div',{class:'row'},icon('shield-alert',15),
-            el('strong',{},t(`旗舰卡配额提示：${names} 当前不在账号可用列表中`,`Quota notice: ${names} not in account eligible list`))),
-          el('span',{class:'small'},fallback
-            ? t('抢占时若触发配额上限 (HTTP 400)，系统将自动跳过并继续抢占队列中其余可用卡型。','If quota is denied (HTTP 400), Sniper will automatically skip to remaining fallback tiers.')
-            : t('死磕单卡模式下若该卡无配额将直接失败，建议切换为“旗舰并发 + 逐级兜底”模式。','Strict mode will fail immediately if quota is denied; consider switching to Fallback mode.')));
+          el('span',{class:'row alloc-warn-text'},icon('shield-alert',14),
+            t(`${names} 配额待确认 · ${fallback?'遇 400 自动切兜底':'建议启用回退队列'}`,
+              `${names} quota unverified · ${fallback?'Auto-skips on 400':'Fallback advised'}`)),
+          el('span',{class:'help-tip',title:tip},icon('circle-help',13)));
       } else {
         capAlert.hidden=true;
       }
     }
   }
-  mode.onchange=draw;
-  tpu.onchange=draw;
+  let lastMode=mode.value;
+  mode.onchange=()=>{
+    if(lastMode==='fallback' && mode.value!=='fallback' && chain.length && !chain.includes(selected)) {
+      selected=chain[0];
+    }
+    lastMode=mode.value;
+    draw();
+  };
+  tpu.onchange=()=>{
+    if(tpu.value==='exclude') {
+      const gpuOnly=chain.filter(sp=>!tpuSet.has(sp));
+      chain.splice(0,chain.length,...(gpuOnly.length?gpuOnly:defaultGpuChain));
+    } else if(!chain.some(sp=>tpuSet.has(sp))) {
+      insertDefaultTpus();
+    }
+    draw();
+  };
   race.input.addEventListener('change',draw);
   topMin.oninput=draw;
   stepMin.oninput=draw;
   draw();
-  const node=el('div',{class:'stack'},capAlert,field(t('分配模式','Allocation mode'),mode),grid,
-    el('div',{class:'row'},hm.node,hint),preview,queue,field(t('最低显存防暗降 (GB)','Minimum VRAM (GB)'),min));
+  const node=el('div',{class:'stack'},capAlert,field(t('分配模式','Allocation mode'),mode),grid,preview,queue,advDetails);
   return {node,read:()=>{
-    const eff=effectiveChain();
+    const isFallback=mode.value==='fallback';
+    const chosenSpecs=isFallback?[...chain]:[selected];
+    const effectiveTpu=isFallback
+      ? tpu.value
+      : (tpuSet.has(selected) && tpu.value==='exclude' ? 'include' : tpu.value);
     return {
-      mode:mode.value, specs:mode.value==='fallback'?eff:[selected], raceTopTier:mode.value==='fallback',
-      tpuPolicy:tpu.value,
-       ...(tpu.value==='include'?{includeTpu:true}:tpu.value==='exclude'?{includeTpu:false}:{}),
-      highMem:selected==='A100_80G'?true:selected==='A100_40G'?false:hm.input.checked,
-      minVramGb:+min.value,
+      mode:mode.value, specs:chosenSpecs, explicitSpecs:true, exactSpecs:true,
+      raceTopTier:isFallback,
+      tpuPolicy:effectiveTpu,
+      ...(effectiveTpu==='include'?{includeTpu:true}:effectiveTpu==='exclude'?{includeTpu:false}:{}),
+      highMem:isFallback
+        ? userHm
+        : (selected==='A100_80G' || highMemFixed.includes(selected)
+            ? true
+            : selected==='A100_40G' ? false : hm.input.checked),
+      minVramGb:(!isFallback && (selected==='CPU' || tpuSet.has(selected))) ? 0 : +min.value,
       topTierMinutes:+topMin.value, fallbackStepMinutes:+stepMin.value,
       pollIntervalSec:+poll.value, singleSpecWorkers:+workers.value,
       multiAccountRace:mode.value!=='now' && race.input.checked
@@ -202,20 +655,26 @@ export function allocationFields(context='create',preset) {
 }
 
 export function openCreate(preset) {
+  const modeBar=drawerModeTabs('allocate',[
+    {id:'allocate',label:t('分配算力实例','Allocate VM'),iconName:'zap'},
+    {id:'job',label:t('提交后台任务','Submit job'),iconName:'play',onSelect:()=>state.openTraining?.(preset?{accelerator:preset}:undefined)},
+  ]);
   const alloc=allocationFields('create',preset);
   const name=el('input',{placeholder:'GPU 01'}),cwd=el('input',{value:'/content'}),
-    packages=el('input',{placeholder:'torch, transformers'}),startup=el('textarea',{placeholder:'!nvidia-smi',rows:3});
+    packages=el('input',{placeholder:'torch, transformers'}),startup=el('textarea',{placeholder:'!nvidia-smi',rows:2});
   const drive=switcher(t('自动挂载 Google Drive','Mount Google Drive'),active()?.autoMountDrive!==false),
     env=switcher(t('自动注入密钥库环境变量','Inject vault environment'),true);
-  const advanced=el('details',{},el('summary',{},t('高级启动配置','Advanced startup')),
-    el('div',{class:'stack'},field(t('实例名称','Session name'),name),field(t('工作目录','Working directory'),cwd),
-      field(t('预装依赖 (uv)','Install packages (uv)'),packages),field(t('启动命令 · Python / !shell','Startup · Python / !shell'),startup),
-      drive.node,env.node));
-  drawer(t('抢卡 / 新建','Allocate compute'),[alloc.node,advanced],t('确认分配','Confirm allocation'),async()=>{
+  const advanced=el('details',{},el('summary',{},t('启动环境与挂载配置','Startup & mount options')),
+    el('div',{class:'stack'},
+      columns(field(t('实例名称','Session name'),name),field(t('工作目录','Working directory'),cwd)),
+      field(t('预装依赖 (uv)','Install packages (uv)'),packages),
+      field(t('启动命令 · Python / !shell','Startup · Python / !shell'),startup),
+      columns(drive.node,env.node)));
+  drawer(t('抢卡 / 新建','Allocate compute'),[modeBar,alloc.node,advanced],t('确认分配','Confirm allocation'),async()=>{
     const {mode,...config}=alloc.read();
     if(!active() && !config.multiAccountRace) throw Error(t('请先登录并选择账号','Sign in and select an account first'));
     const spec=config.specs[0];
-    if(!await confirmAction(t('即将启动计费实例：','Start billed compute: ')+config.specs.join(' → ')+
+    if(!await confirmAction(t('即将启动计费实例：','Start billed compute: ')+config.specs.map(specLabel).join(' → ')+
       ' · '+rate(spec,config.highMem).toFixed(2)+' CU/hr?')) return false;
     const options={...config,name:name.value,cwd:cwd.value,packages:packages.value.split(',').map(s=>s.trim()).filter(Boolean),
       startupCode:startup.value,mountDrive:drive.input.checked,...(!env.input.checked?{secretKeys:[]}:{})};
@@ -247,24 +706,20 @@ export function login() {
 
 export function driveConsent(challenge) {
   const statusLine=el('div',{class:'drive-watch row'},
-    icon('loader',14),
-    el('span',{},t('打开网页同意授权后，后台每 2 秒自动检测并完成挂载，无需手动回点确认','Once approved in browser, mounting finishes automatically within ~2s')));
+    icon('loader',13),
+    el('span',{},t('网页同意后约 2 秒自动完成挂载，后续新卡均静默挂载至 /content/drive','Auto-mounts within ~2s after approval; future VMs mount /content/drive silently')));
   const openBtn=btn(t('打开 Google Drive 授权页面','Open Google Drive consent page'),'external-link',()=>{
     window.open(challenge.consentUrl,'_blank','noopener,noreferrer');
-    statusLine.lastChild.textContent=t('已打开浏览器，正在自动等待授权完成…','Browser opened — waiting to auto-complete mount…');
+    statusLine.lastChild.textContent=t('已打开浏览器，正在自动检测授权完成…','Browser opened — waiting to auto-complete mount…');
   },'primary');
   const card=el('div',{class:'drive-consent-box stack'},
     el('div',{class:'between'},
-      el('strong',{},t('一次授权 · 后续新卡全自动挂载','Authorize Once · Auto-Mount Future GPUs')),
+      el('strong',{},t('Google Drive 会话授权','Google Drive Session Consent')),
       pill(t('自动检测中','Auto-detecting'),'blue')),
-    el('p',{class:'muted small'},t(
-      'Google Colab DriveFS 需要一次会话级网页确认。授权生效期内，所有新抢占的算力实例在启动时都会全自动静默挂载至 /content/drive。',
-      'Colab DriveFS requires a one-time web session confirmation. While active, every newly sniped GPU mounts /content/drive silently on startup.',
-    )),
     openBtn,
     statusLine);
-  const panel=drawer(t('Google Drive 授权与自动挂载','Google Drive Auto-Mount'),[card],
-    t('我已完成授权，立即检测','Authorized, check now'),async()=>{
+  const panel=drawer(t('Google Drive 授权','Google Drive Consent'),[card],
+    t('已授权，立即检测','Authorized, check now'),async()=>{
       await mutate('runtimes/complete-drive',{sessionId:challenge.sessionId,msgId:challenge.msgId});
       toast(t('Google Drive 已挂载至 /content/drive','Google Drive mounted at /content/drive'));
     });
@@ -331,8 +786,10 @@ export function applyTheme() {
   const resolved=mode==='host'?detectHostTheme():mode;
   if(document.documentElement.dataset.theme!==resolved) document.documentElement.dataset.theme=resolved;
 }
-matchMedia('(prefers-color-scheme: dark)').addEventListener('change',applyTheme);
-if(typeof MutationObserver==='function') {
+if (typeof matchMedia === 'function') {
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change',applyTheme);
+}
+if(typeof MutationObserver==='function' && typeof document !== 'undefined') {
   new MutationObserver(()=>{ if((localStorage.getItem('theme')||'light')==='host') applyTheme(); })
     .observe(document.documentElement,{attributes:true,attributeFilter:['style']});
 }
@@ -341,7 +798,7 @@ export function settings() {
   const s=state.data.settings,alloc=allocationFields('settings');
   const theme=select(localStorage.getItem('theme')||'light',{light:t('浅色白底 (默认)','Light (default)'),dark:t('深色','Dark'),host:t('跟随宿主','System')});
   const interval=select(localStorage.getItem('interval')??'30',{15:'15s',30:'30s',60:'60s',0:t('空闲静默','Quiet when idle')});
-  const desktop=switcher(t('桌面通知','Desktop notifications'),s.notifyDesktop??true),
+  const desktop=switcher(t('后台桌面通知','Background notifications'),s.notifyDesktop??true),
     sound=switcher(t('成功提示音','Success chime'),s.notifySound??false);
   sound.input.name='notifySound';
   const keep=switcher(t('默认开启保活','Keep alive by default'),s.keepAlive??true),
@@ -361,13 +818,14 @@ export function settings() {
     el('details',{},el('summary',{},t('默认硬件与抢卡策略','Default hardware & queue')),alloc.node),
     section(t('保活与防空烧','Keepalive & watchdog'),keep.node,columns(
       field(t('保活脉冲 (秒)','Pulse (sec)'),period),field(t('无任务保活 (分钟)','Max idle keepalive (min)'),kaMin),
-      field(t('闲置预警 (分钟)','Idle warning (min)'),warn),field(t('无任务自动释放 (分钟)','Idle auto-release (min)'),stop)),
-      columns(field(t('单任务熔断 (分钟)','Max job time (min)'),cap)),
-      el('small',{class:'muted'},t('默认无任务保活 30 分钟并在 30 分钟自动释放兜底；设为 0 可关闭对应时限','Defaults to 30m idle keepalive & 30m auto-release; 0 disables a limit'))),
+      field(t('闲置预警 (分钟)','Idle warning (min)'),warn),field(t('自动释放 (分钟)','Auto-release (min)'),stop)),
+      columns(field(t('单任务熔断 (分钟)','Max job time (min)'),cap),field(t('低余额预警 (CU)','Low balance (CU)'),low)),
+      el('small',{class:'muted'},t('无操作满 30m 自动释放防空烧；填 0 可关闭对应时限','30m idle auto-release prevents burn; 0 disables a limit'))),
     a&&el('details',{},el('summary',{},t('发放计划 · ','Billing · ')+a.email),g.node),
-    columns(field(t('低余额预警 (CU)','Low balance (CU)'),low),field(t('执行历史 (1–50)','History (1–50)'),history)),
-    section(t('代理与网络','Proxy & network'),proxy,url,
-      btn(t('一键连通性测速','Test connectivity'),'activity',async()=>{
+    section(t('代理与历史','Proxy & history'),
+      columns(field(t('网络代理','Network proxy'),proxy),field(t('终端历史上限','Console history'),history)),
+      url,
+      btn(t('连通性测速','Test connectivity'),'activity',async()=>{
         const result=await api('settings/test-proxy',conf());
         output.textContent=JSON.stringify(result,null,2);
       }),output)

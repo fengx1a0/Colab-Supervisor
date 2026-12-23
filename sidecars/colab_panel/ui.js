@@ -1,7 +1,12 @@
+function readLocal(key) {
+  if (typeof document === 'undefined') return null;
+  try { return globalThis.localStorage?.getItem?.(key) ?? null; } catch { return null; }
+}
+
 const browserLang = globalThis.window?.navigator?.language;
 export const state = {
   data:{accounts:[],sessions:[],jobs:[],vault:[],settings:{},sniper:{},watchdogStatus:{},prices:{}},
-  lang:localStorage.getItem('language') || (browserLang ? (/^zh\b/i.test(browserLang) ? 'zh' : 'en') : 'zh'),
+  lang:readLocal('language') || (browserLang ? (/^zh\b/i.test(browserLang) ? 'zh' : 'en') : 'zh'),
   tab:'pool', workspace:''
 };
 export const t = (zh,en) => state.lang === 'en' ? en : zh;
@@ -62,16 +67,69 @@ export function toggle(label,checked,onchange) {
   }});
   return el('label',{class:'toggle'},input,el('span',{},label));
 }
-export function toast(text,kind='') {
-  const n = el('div',{class:'toast '+kind},text);
-  document.getElementById('notifications').append(n);
-  setTimeout(()=>n.remove(),4800);
+
+export function drawerModeTabs(activeId, items) {
+  return el('div', { class: 'drawer-seg', role: 'tablist' },
+    items.map(({ id, label, iconName, onSelect }) => el('button', {
+      type: 'button',
+      role: 'tab',
+      class: 'drawer-seg-btn' + (id === activeId ? ' active' : ''),
+      'aria-selected': String(id === activeId),
+      onclick: () => { if (id !== activeId) onSelect?.(); },
+    }, iconName && icon(iconName, 13), el('span', {}, label))));
 }
 
-export async function api(action,params={}) {
+const activeToasts = new Map();
+export function toast(text, kind = '', opts = {}) {
+  if (typeof document === 'undefined') return;
+  const box = document.getElementById('notifications');
+  if (!box) return;
+  const dedupKey = opts?.dedupKey || `${kind}:${text}`;
+  const durationMs = Number(opts?.durationMs) > 0
+    ? Number(opts.durationMs)
+    : (kind === 'red' || kind === 'amber' ? 3500 : 2400);
+
+  const existing = activeToasts.get(dedupKey);
+  if (existing && existing.node.isConnected) {
+    clearTimeout(existing.timer);
+    existing.node.className = 'toast' + (kind ? ' ' + kind : '');
+    existing.node.textContent = text;
+    existing.timer = setTimeout(() => {
+      activeToasts.delete(dedupKey);
+      existing.node.remove();
+    }, durationMs);
+    return;
+  }
+
+  while (box.children.length >= 2) {
+    const oldest = box.firstElementChild;
+    if (!oldest) break;
+    for (const [k, entry] of activeToasts) {
+      if (entry.node === oldest) {
+        clearTimeout(entry.timer);
+        activeToasts.delete(k);
+        break;
+      }
+    }
+    oldest.remove();
+  }
+
+  const n = el('div', { class: 'toast' + (kind ? ' ' + kind : '') }, text);
+  box.append(n);
+  const timer = setTimeout(() => {
+    activeToasts.delete(dedupKey);
+    n.remove();
+  }, durationMs);
+  activeToasts.set(dedupKey, { node: n, timer });
+}
+
+export async function api(action,params={},opts={}) {
   const request = window.sidecar?.fetch ? window.sidecar.fetch.bind(window.sidecar) : fetch;
   const res = await request('/api/panel',{
-    method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,params})
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({action,params}),
+    ...(opts?.signal ? {signal:opts.signal} : {}),
   });
   const value = await res.json();
   if (!res.ok) throw new Error(value.error || 'HTTP '+res.status);
@@ -81,11 +139,26 @@ export const render = () => state.render();
 export const refresh = (force=false) => state.refresh(force);
 export async function mutate(action, params={}) {
   const value = await api(action,params);
-  await refresh(/^(accounts\/(import-colab-cli|oauth-complete)|runtimes\/(create|stop|stop-all))$/.test(action));
+  await refresh(/^(accounts\/(import-colab-cli|oauth-complete)|runtimes\/(create|adopt|stop|stop-all))$/.test(action));
   return value;
 }
 
-export function closeDrawer() { document.getElementById('drawer')?.close(); }
+export function closeDrawer() {
+  if (typeof document === 'undefined') return;
+  const list = document.querySelectorAll ? [...document.querySelectorAll('dialog#drawer')] : [];
+  if (list.length) {
+    for (const d of list) {
+      try { if (d.open) d.close(); } catch {}
+      d.remove();
+    }
+    return;
+  }
+  const single = document.getElementById('drawer');
+  if (single) {
+    try { if (single.open) single.close(); } catch {}
+    single.remove();
+  }
+}
 export function drawer(title,body,submitLabel,onSubmit) {
   closeDrawer();
   const panel = el('dialog',{id:'drawer', 'aria-label':title});

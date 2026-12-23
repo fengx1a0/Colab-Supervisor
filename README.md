@@ -49,29 +49,29 @@ Google AI subscriptions include bundled Google Colab Compute Units and hardware 
 
 ### 1. End-to-End Automated Cloud Training
 
-- **Full Closed-Loop Training Workflow**: Start a job with one sentence in Antigravity chat or from the **New training job** form in the sidebar. The plugin and Agent automatically handle the entire pipeline: **acquiring a GPU/TPU → uploading your local training code and configs → installing Python dependencies and environment secrets → running training in the background → downloading checkpoints and logs back to your workspace**.
-- **Live Metrics, ETA & Loss Curves**: Automatically parses logs from `tqdm`, PyTorch, Hugging Face `Trainer`, and Keras to display live progress percentage, remaining ETA, `Epoch / Step / Loss / LR`, and an interactive **Loss / Val Loss chart**, alongside real-time GPU, CPU, VRAM, RAM, and disk usage. Multiple runs on the same VM can be switched anytime via the top-right **`Run k/N`** menu.
-- **Detached Background Execution (Non-Blocking Console)**: Training runs as an independent Linux background process on the cloud VM (`Job running`) rather than blocking a Jupyter cell — closing the panel or brief network drops never interrupt your run, and **the interactive Jupyter kernel remains free throughout training** so you can still run console commands anytime.
-- **Optional Auto-Shutdown & In-Place Debugging**: Choose whether to **automatically release the instance upon completion** (or keep it online for follow-up runs). If a run hits an error or you stop the training process manually, the acquired GPU stays online so you can click **Ask Agent to fix & re-run** to patch code or install missing packages and restart immediately on the same machine.
+- **Full Closed-Loop Training Workflow**: Start a job with one sentence in Antigravity chat or via **Allocate → Submit job** (or **Run job** on any live runtime card). The plugin and Agent automatically handle the entire pipeline: **acquiring a GPU/TPU → uploading your local training code and configs → installing Python dependencies and environment secrets → running training in the background → downloading checkpoints and logs back to your workspace**.
+- **Runtime Workflow Cards, Run Dropdown & Structured `train.log`**: Automatically parses logs from `tqdm`, PyTorch, Hugging Face `Trainer`, and Keras to display live progress, remaining ETA, `Epoch / Step / Loss / LR`, and an interactive **Loss / Val Loss chart**, with a full-width **`Run k/N · History ▾`** dropdown to inspect every run on that VM. The built-in structured `train.log` viewer strips ANSI codes, merges `\r` progress overwrites, folds verbose `pip` install output, and supports **Compact / Issues / Full** filtering with one-click Traceback navigation.
+- **Detached Background Execution (Non-Blocking Console)**: Training runs as an independent Linux background process on the cloud VM (`Running job`) rather than blocking a Jupyter cell — closing the panel or brief network drops never interrupt your run, and **the interactive Jupyter kernel remains free throughout training** so you can run console commands anytime.
+- **Optional Auto-Shutdown & Locked-VM Re-Runs**: Choose whether to **automatically release the instance upon completion** (or keep it online across multi-stage workflows). If a script exits with an error or you interrupt the active command, the acquired GPU stays locked online so the Agent (or you via **Run new command → Load last command**) can patch code and re-run immediately on the same machine.
 
 <div align="center">
-  <img src="./docs/images/en-02-training.png" width="285" alt="Automated Training Pipeline & Live Loss Curve">
+  <img src="./docs/images/en-02-training.png" width="285" alt="Runtime Workflow Card, Run Selector & Live Loss Curve">
   &nbsp;&nbsp;
-  <img src="./docs/images/en-03-debug-keep.png" width="285" alt="In-Place Error Recovery & Agent Re-Run">
+  <img src="./docs/images/en-03-debug-keep.png" width="285" alt="Retained GPU Error Inspection & Structured train.log Locator">
 </div>
 
 ---
 
-### 2. Multi-Tier GPU / TPU Allocation & Automatic Fallback
+### 2. Multi-Tier GPU / TPU Allocation, Fallback & Hardware Spec Inspector
 
-- **Parallel Flagship GPU Allocation**: Requests Google Colab's top three GPUs — **`H100 (80G)`, `A100 (80G)`, and `G4 (96G)`** — in parallel during Stage 1 to maximize your chances of landing flagship compute during busy hours.
+- **Parallel Flagship GPU Allocation**: Requests Google Colab's top three GPUs — **`H100 (80G)`, `A100 (80G)`, and `G4 (96G)`** — in parallel during Stage 1 to maximize your chances of landing flagship compute during busy hours, with silent probe deduplication so concurrent retries never spam notifications.
 - **Customizable Wait Times & Sequential Fallback**: If Stage 1 reaches your configured wait limit without available capacity, allocation automatically steps down through **`A100 40G → TPU v6e-1 → L4 → T4 → TPU v5e-1`**. Stage 1 duration (15m default), per-tier fallback duration (10m default), fallback order, and TPU inclusion (auto-detected from your task code or set manually) are all customizable.
-- **Flexible Allocation Modes**: Switch freely between **Top-tier parallel race + fallback (default)**, **Strict single-card queuing** (when an experiment requires one specific GPU), and **Single-shot immediate creation**.
+- **Interactive Hardware Spec Inspector**: Click any accelerator tile in the catalog to inspect its full VRAM/HBM capacity, memory bandwidth, dense tensor TFLOPS, host vCPU/RAM matrix, 4-dimension capability & cost-efficiency bars, and estimated runtime hours from your live CU balance — with a 9-card quick switcher at the top to compare tiers and allocate in one click.
 
 <div align="center">
   <img src="./docs/images/en-04-sniper-live.png" width="285" alt="Live Flagship GPU Allocation Queue">
   &nbsp;&nbsp;
-  <img src="./docs/images/en-05-sniper-drawer.png" width="285" alt="GPU & TPU Allocation Configuration Drawer">
+  <img src="./docs/images/en-10-spec-inspector.png" width="285" alt="Interactive Hardware Spec Inspector & 9-Card Switcher">
 </div>
 
 ---
@@ -101,7 +101,7 @@ Google AI subscriptions include bundled Google Colab Compute Units and hardware 
 
 ### 5. Multi-Account Compute Management, Environment Secrets & Idle Auto-Shutdown
 
-- **Multi-Account Pool & Compute Unit Tracking**: Import existing [`google-colab-cli`](https://github.com/googlecolab/colab-cli) credentials in one click or sign in to multiple Google accounts directly in the sidebar. Switch accounts or race GPUs across accounts, and view live Compute Unit (CU) balance, hourly burn rate, estimated remaining runtime hours, and upcoming credit expirations.
+- **Multi-Account Pool, Concurrent VMs & Cloud Adoption**: Import existing [`google-colab-cli`](https://github.com/googlecolab/colab-cli) credentials in one click or sign in to multiple Google accounts directly in the sidebar. Switch accounts or race GPUs across accounts, run concurrent GPU + CPU / multi-VM workloads on the same account, adopt or release unmanaged runtimes opened in Colab web notebooks, and track live Compute Unit (CU) balance, burn rate, and upcoming credit expirations.
 - **Model Tokens & Environment Variable Injection**: Configure `HF_TOKEN` (with one-click Hugging Face account verification and `HF Transfer` fast download toggle), `WANDB_API_KEY`, and custom environment variables in **Vault & models** so they are injected automatically into remote runtimes and training jobs without pasting tokens into chat.
 - **Runtime Keepalive, Idle Auto-Release & Proxy Support**: Manage keepalive intervals, unattended idle auto-release (automatically shuts down runtimes left idle with no running job for 30 minutes), one-click emergency stop-all, and HTTP / HTTPS / SOCKS5 proxy settings with connectivity testing.
 

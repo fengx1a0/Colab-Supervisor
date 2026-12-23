@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-import { readJson, writeJson } from '../lib/storage.mjs';
+import { readJson, writeJson, updateJson } from '../lib/storage.mjs';
 import { request } from '../lib/bridge-client.mjs';
 
 const important = new Set([
-  'sniper_won', 'sniper_failed', 'sniper_tier_limit', 'job_completed', 'job_failed',
+  'sniper_won', 'sniper_failed', 'job_completed', 'job_failed',
   'idle_warning', 'auto_stopped_idle', 'cleanup_failed', 'drive_consent',
 ]);
 
@@ -19,6 +19,33 @@ async function inputJson() {
   } finally { clearTimeout(timeout); }
 }
 
+function parseCursor(cursor) {
+  const [instanceId, rawSeq] = String(cursor || '').split(':');
+  const seq = Number(rawSeq);
+  return instanceId && Number.isSafeInteger(seq) ? { instanceId, seq } : null;
+}
+
+function isSupersededFailure(event, jobs) {
+  if (event?.type !== 'job_failed') return false;
+  const sid = event.data?.sessionId;
+  if (!sid || !Array.isArray(jobs) || !jobs.length) return false;
+  const idx = event.data?.jobId ? jobs.findIndex(j => j.id === event.data.jobId) : -1;
+  const later = idx >= 0
+    ? jobs.slice(idx + 1)
+    : jobs.filter(j => j.id !== event.data?.jobId && (j.createdAt || 0) >= (event.ts || 0));
+  return later.some(j => j.sessionId === sid && j.status !== 'failed' && j.status !== 'cancelled');
+}
+
+function getSeenMap(seen) {
+  const map = (seen && typeof seen.instances === 'object' && seen.instances && !Array.isArray(seen.instances))
+    ? { ...seen.instances }
+    : {};
+  if (typeof seen?.instanceId === 'string' && Number.isSafeInteger(seen?.lastSeenSeq)) {
+    map[seen.instanceId] = Math.max(map[seen.instanceId] ?? 0, seen.lastSeenSeq);
+  }
+  return map;
+}
+
 async function hook(input) {
   const pre = input?.hookEventName === 'PreInvocation';
   const stop = input?.hookEventName === 'Stop' && input.terminationReason === 'NO_TOOL_CALL' &&
@@ -26,10 +53,42 @@ async function hook(input) {
   if (!pre && !stop) return {};
   const endpoint = readJson('daemon-endpoint.json', null);
   if (!endpoint) return {};
-  const {events, idleSessions = []} = await request(endpoint, 'inbox', {peek:1}, {timeoutMs:90, method:'GET'});
-  const types = new Set(events.map(event => event.type).filter(type => important.has(type)));
-  if (types.size) {
-    const message = '[Colab Supervisor] Unread Colab events (' + [...types].join(', ') +
+  const {events = [], idleSessions = []} = await request(endpoint, 'inbox', {peek:1}, {timeoutMs:90, method:'GET'});
+  const daemonState = readJson('daemon-state.json', null);
+  const seenMap = getSeenMap(readJson('hook-seen.json', null));
+  const jobs = Array.isArray(daemonState?.jobs) ? daemonState.jobs : [];
+  const freshEvents = events.filter(event => {
+    if (!important.has(event?.type)) return false;
+    if (isSupersededFailure(event, jobs)) return false;
+    const parsed = parseCursor(event.cursor);
+    if (parsed && parsed.seq <= (seenMap[parsed.instanceId] ?? 0)) {
+      return false;
+    }
+    return true;
+  });
+  if (freshEvents.length) {
+    const advances = new Map();
+    for (const ev of events) {
+      const parsed = parseCursor(ev?.cursor);
+      if (parsed) {
+        advances.set(parsed.instanceId, Math.max(advances.get(parsed.instanceId) ?? 0, parsed.seq));
+      }
+    }
+    if (advances.size > 0) {
+      updateJson('hook-seen.json', {}, prev => {
+        const merged = getSeenMap(prev);
+        for (const [instId, seq] of advances) {
+          const nextSeq = Math.max(merged[instId] ?? 0, seq);
+          delete merged[instId];
+          merged[instId] = nextSeq;
+        }
+        const keys = Object.keys(merged);
+        while (keys.length > 16) delete merged[keys.shift()];
+        return { instances: merged, updatedAt: Date.now() };
+      });
+    }
+    const types = [...new Set(freshEvents.map(event => event.type))];
+    const message = '[Colab Supervisor] Unread Colab events (' + types.join(', ') +
       '). Run colab_inbox / colab_job_status';
     if (pre) return {injectSteps:[{systemMessage:{systemMessage:message + ' to inspect.'}}]};
     return {decision:'continue', reason:message + ' before stopping.'};

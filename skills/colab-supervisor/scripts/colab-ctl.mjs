@@ -22,7 +22,7 @@ Use --session-id id for a specific runtime, --specs H100,A100,L4 for a queue,
 or --input-file path (use - for stdin) for structured options. Output is JSON.`;
 
 const switches = new Set([
-  'localOnly', 'refresh', 'peek', 'sniper', 'autoClaim', 'autoStop', 'stopOnFailure', 'stopRuntime', 'autoCreate',
+  'localOnly', 'refresh', 'peek', 'sniper', 'includeVerbose', 'autoClaim', 'autoStop', 'stopOnFailure', 'stopRuntime', 'autoCreate',
   'mountDrive', 'keepAlive', 'highMem', 'savePlots', 'multiAccountRace', 'includeTpu', 'raceTopTier',
   'downloadOnFailure', 'reuse', 'autoMountDrive', 'frozen', 'force',
 ]);

@@ -1,10 +1,30 @@
 import {state,t,el,icon,btn,iconBtn,api,toast} from './ui.js';
 import {dashboard, totals, stopAll} from './dashboard.js';
-import {allocationFields,openCreate,settings,applyTheme} from './forms.js';
-import {renderWorkbench,selectSession} from './workbench.js';
+import {allocationFields,openCreate,openSpecDetail,settings,applyTheme} from './forms.js';
+import {renderWorkbench,selectSession,openTraining,flushWorkbenchMount} from './workbench.js';
 
 const header = document.getElementById('header'), view = document.getElementById('view');
-let lastTitle, requestId=0, nextRemote=0, waiting=false, timer;
+const isPanelVisible = () => typeof document !== 'undefined' ? !document.hidden : false;
+const VERBOSE_WAIT_TYPES = new Set(['sniper_log', 'sniper_retry']);
+const SILENT_EVENT_TYPES = new Set(['sniper_tier_limit', 'sniper_log', 'sniper_retry', 'job_cancelled', 'sniper_slot_waiting']);
+
+let lastTitle, requestId=0, nextRemote=0, waiting=false, timer, waitController=null;
+let lastVerboseRefreshAt = 0, verboseRefreshTimer = null;
+
+function abortActiveWait() {
+  if (waitController) {
+    waitController.abort();
+    waitController = null;
+  }
+}
+
+function hasActiveViewSelection() {
+  if (typeof window === 'undefined' || typeof window.getSelection !== 'function') return false;
+  const sel = window.getSelection();
+  if (!sel || sel.isCollapsed || !sel.anchorNode) return false;
+  return Boolean(view?.contains?.(sel.anchorNode) || (sel.focusNode && view?.contains?.(sel.focusNode)));
+}
+
 function navigate(tab,sessionId,initialDir) {
   if (sessionId) selectSession(sessionId,initialDir);
   state.tab=tab;
@@ -27,9 +47,12 @@ function top() {
     document.title=title || 'Colab Supervisor';
   }
   const status=d.offline?t('离线','Offline'):d.dormant?t('待命','Standby'):d.warming?t('同步中','Syncing'):online?t('运行中','Online'):t('空闲','Idle');
+  const workflowBadge = activeJobs > 0
+    ? String(activeJobs)
+    : (d.sessions.length > 0 ? String(d.sessions.length) : (d.jobs.length ? String(d.jobs.length) : null));
   const tabs=[
     ['pool','monitor',t('账号与卡池','Accounts & GPUs'),online>0?String(online):null],
-    ['jobs','list-checks',t('训练任务','Training'),activeJobs>0?String(activeJobs):d.jobs.length?String(d.jobs.length):null],
+    ['jobs','list-checks',t('训练任务','Training'),workflowBadge],
     ['console','square-terminal',t('终端与文件','Console & files'),null],
     ['vault','key-round',t('密钥与模型','Vault & models'),d.vault.length>0?String(d.vault.length):null]
   ];
@@ -41,11 +64,11 @@ function top() {
         el('div',{class:'status pill '+(d.offline?'red':online?'green':'')},
           el('span',{class:'dot '+(d.offline?'off':online?'':'idle')}),status,
           online>0 && el('span',{class:'status-detail'},' · '+count),
-          (online>0 || burn>0) && ' · '+rate)),
+          (online>0 || burn>0) && el('span',{class:'status-rate'},' · '+rate))),
       el('div',{class:'network row',title:t('上次同步 ','Last sync ')+clock},
         icon('wifi',13),d.proxyActive?t('代理','Proxy'):t('直连','Direct'),el('span',{class:'sync-clock'},clock)),
       el('div',{class:'top-actions actions'},
-        iconBtn(t('刷新','Refresh'),'refresh-cw',async()=>{await refresh(true); if (!state.data.offline) toast(t('已同步','Synced'));}),
+        iconBtn(t('刷新','Refresh'),'refresh-cw',async()=>{await refresh(true); if (!state.data.offline) toast(t('已同步','Synced'),'',{dedupKey:'sync'});}),
         btn(t('抢卡 / 新建','Allocate'),'zap',()=>openCreate(),'primary'),
         (online>0 || d.sniper.status==='running') && btn(t('全停','Stop all'),'square',()=>stopAll(),'danger'),
         iconBtn(t('设置','Settings'),'settings',settings),
@@ -58,11 +81,29 @@ function top() {
 function render() {
   document.documentElement.lang=t('zh-CN','en');
   top();
-  const open=[...view.querySelectorAll('details')].map(e=>e.open);
+  const keyedOpen = new Map();
+  const unkeyedOpen = [];
+  let unkeyedIdx = 0;
+  for (const e of view.querySelectorAll('details')) {
+    const k = e.dataset?.detailKey;
+    if (k) keyedOpen.set(k, Boolean(e.open));
+    else unkeyedOpen.push(Boolean(e.open));
+  }
   const same=view.dataset.tab===state.tab;
   view.dataset.tab=state.tab;
   view.replaceChildren(state.tab==='pool'? dashboard(): renderWorkbench(state.tab));
-  if(same && state.tab==='pool') view.querySelectorAll('details').forEach((e,i)=>{ if(open[i]!==undefined)e.open=open[i]; });
+  flushWorkbenchMount();
+  if(same && state.tab==='pool') {
+    for (const e of view.querySelectorAll('details')) {
+      const k = e.dataset?.detailKey;
+      if (k) {
+        if (keyedOpen.has(k)) e.open = keyedOpen.get(k);
+      } else {
+        if (unkeyedOpen[unkeyedIdx] !== undefined) e.open = unkeyedOpen[unkeyedIdx];
+        unkeyedIdx++;
+      }
+    }
+  }
 }
 
 async function refresh(force=false,auto=false) {
@@ -72,13 +113,16 @@ async function refresh(force=false,auto=false) {
   const interval=Number(localStorage.getItem('interval') ?? 30);
   const remote=force || (Date.now()>=nextRemote && (interval || !before.lastSync));
   try {
-    const snapshot=await api('overview',{force:!!force,localOnly:!remote});
+    const snapshot=await api('overview',{force:!!force,localOnly:!remote,panelVisible:isPanelVisible()});
     if(id!==requestId) return;
     state.data={...before,...snapshot};
     if(snapshot.lastSync && !snapshot.warming && remote) nextRemote=Date.now()+interval*1000;
     if(snapshot.cursor && !waiting) void listen();
     const sessionsUnchanged=JSON.stringify(before.sessions)===JSON.stringify(state.data.sessions);
-    if(auto && ((state.tab==='console' && sessionsUnchanged) || view.querySelector('input:focus,textarea:focus,select:focus') ||
+    if(auto && ((state.tab==='console' && sessionsUnchanged) ||
+       view.querySelector?.('input:focus,textarea:focus,select:focus') ||
+       Boolean(view.querySelector?.('.run-selector-wrap.open')) ||
+       hasActiveViewSelection() ||
        JSON.stringify(before)===JSON.stringify(state.data))) top();
     else render();
   } catch(e) {
@@ -107,7 +151,7 @@ document.addEventListener('click',({target})=>{
 function chime(reply) {
   // A reset contains the daemon's retained history, not just new events.
   if(!state.data.settings.notifySound || reply.status==='reset' ||
-    !reply.events?.some(e=>e.type==='sniper_won' || e.type==='job_completed')) return;
+    !reply.events?.some(e=>(e.type==='sniper_won' && !e.data?.forJob) || e.type==='job_completed')) return;
   try {
     audio ??= new AudioContext();
     if(audio.state==='suspended') return;
@@ -124,41 +168,98 @@ function chime(reply) {
   } catch { /* Some sidecar hosts disable WebAudio. */ }
 }
 
+function scheduleVerboseRefresh() {
+  const now = Date.now();
+  const elapsed = now - lastVerboseRefreshAt;
+  if (elapsed >= 1500) {
+    lastVerboseRefreshAt = now;
+    return refresh(false, true);
+  }
+  if (!verboseRefreshTimer) {
+    verboseRefreshTimer = setTimeout(() => {
+      verboseRefreshTimer = null;
+      lastVerboseRefreshAt = Date.now();
+      void refresh(false, true);
+    }, Math.max(250, 1500 - elapsed));
+  }
+  return Promise.resolve();
+}
+
 // A single blocking local wait also catches jobs started by the CLI or Agent.
 async function listen() {
-  if(waiting) return;
+  if(waiting || document.hidden) return;
   waiting=true;
   try {
     let cursor=state.data.cursor;
     while(cursor && !document.hidden) {
-      const reply=await api('wait',{cursor,timeoutSec:25});
+      const currentWait = new AbortController();
+      waitController = currentWait;
+      let reply;
+      try {
+        reply=await api('wait',{cursor,timeoutSec:25,panelVisible:isPanelVisible()},{signal:currentWait.signal});
+      } finally {
+        if (waitController === currentWait) waitController = null;
+      }
+      if (currentWait.signal.aborted || document.hidden) break;
       cursor=reply.cursor;
-      if(reply.events?.length || reply.status==='reset') {
+      const events = reply.events || [];
+      if(events.length || reply.status==='reset') {
+        const onlyVerbose = reply.status !== 'reset' && events.length > 0 &&
+          events.every(ev => VERBOSE_WAIT_TYPES.has(ev.type));
+        if (onlyVerbose) {
+          await scheduleVerboseRefresh();
+          await new Promise(r => setTimeout(r, 250));
+          continue;
+        }
+        if (verboseRefreshTimer) {
+          clearTimeout(verboseRefreshTimer);
+          verboseRefreshTimer = null;
+        }
+        lastVerboseRefreshAt = Date.now();
         chime(reply);
+        await refresh(false,true);
         if(reply.status!=='reset') {
-          for(const ev of reply.events||[]) {
-            if(ev.type==='sniper_tier_limit' && ev.data) {
-              const reason=ev.data.code==='TOO_MANY_ASSIGNMENTS'
-                ? t('已达当前账号并发实例上限 (HTTP 412)','hit concurrent VM limit (HTTP 412)')
-                : t('配额受限 (HTTP 400)','quota limited (HTTP 400)');
-              toast('⚠️ '+(ev.data.label||ev.data.spec||'GPU')+' '+reason,'amber');
+          for(const ev of events) {
+            if (!ev || SILENT_EVENT_TYPES.has(ev.type)) continue;
+            if (ev.type === 'job_failed') {
+              const sid = ev.data?.sessionId;
+              const online = Boolean((sid && state.data.sessions?.some(s => s.id === sid)) || ev.data?.retainedForDebug);
+              if (online) {
+                if (state.tab !== 'jobs') {
+                  const name = ev.data?.name ||
+                    state.data.jobs?.find(j => j.id === ev.data?.jobId)?.name ||
+                    t('任务', 'Job');
+                  toast(`${name} ${t('已退出 · 实例在线', 'exited · GPU online')}`, 'amber', {
+                    dedupKey: 'job:' + (sid || ev.data?.jobId || 'default'),
+                  });
+                }
+              }
             }
           }
         }
-        await refresh(false,true);
       }
     }
-  } catch { setTimeout(listen,10000); }
+  } catch (err) {
+    if (!document.hidden && err?.name !== 'AbortError') setTimeout(listen,10000);
+  }
   finally { waiting=false; }
 }
 
-Object.assign(state,{render,refresh,navigate,allocationFields});
+Object.assign(state,{render,refresh,navigate,allocationFields,openCreate,openSpecDetail,openTraining});
 window.sidecar?.onWorkspaceChange?.(uris=>{
   const first=uris?.find(uri=>uri.startsWith('file://'));
   state.workspace=first?decodeURIComponent(new URL(first).pathname):'';
 });
 document.addEventListener('visibilitychange',()=>{
   if(!document.hidden) refresh(false,true).then(listen);
+  else {
+    abortActiveWait();
+    api('overview',{localOnly:true,panelVisible:false}).catch(()=>{});
+  }
+});
+window.addEventListener?.('pagehide',()=>{
+  abortActiveWait();
+  api('overview',{localOnly:true,panelVisible:false}).catch(()=>{});
 });
 applyTheme();
 render();
