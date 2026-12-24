@@ -10,6 +10,7 @@ const SILENT_EVENT_TYPES = new Set(['sniper_tier_limit', 'sniper_log', 'sniper_r
 
 let lastTitle, requestId=0, nextRemote=0, waiting=false, timer, waitController=null;
 let lastVerboseRefreshAt = 0, verboseRefreshTimer = null;
+let brandEl = null, statusPillEl = null, lastPillSig = '';
 
 function abortActiveWait() {
   if (waitController) {
@@ -46,7 +47,8 @@ function top() {
     lastTitle=title;
     document.title=title || 'Colab Supervisor';
   }
-  const status=d.offline?t('离线','Offline'):d.dormant?t('待命','Standby'):d.warming?t('同步中','Syncing'):online?t('运行中','Online'):t('空闲','Idle');
+  const initialWarming=Boolean(d.warming && !d.dormant && !d.lastSync && !d.accounts?.length && !d.sessions?.length && !d.jobs?.length);
+  const status=d.offline?t('离线','Offline'):d.dormant?t('待命','Standby'):initialWarming?t('同步中','Syncing'):online?t('运行中','Online'):t('空闲','Idle');
   const workflowBadge = activeJobs > 0
     ? String(activeJobs)
     : (d.sessions.length > 0 ? String(d.sessions.length) : (d.jobs.length ? String(d.jobs.length) : null));
@@ -57,14 +59,28 @@ function top() {
     ['vault','key-round',t('密钥与模型','Vault & models'),d.vault.length>0?String(d.vault.length):null]
   ];
   const clock=d.lastSync?new Date(d.lastSync).toTimeString().slice(0,8):'--:--:--';
+  brandEl ??= el('div',{class:'brand row'},
+    el('img',{src:globalThis.__CB_ASSETS__?.logo||'/logo.svg',width:28,height:28,alt:''}),
+    el('h1',{},'Colab Supervisor'));
+  const pillClass = 'status pill ' + (d.offline ? 'red' : online ? 'green' : '');
+  const dotClass = 'dot ' + (d.offline ? 'off' : online ? '' : 'idle');
+  const detailText = online > 0 ? ' · ' + count : '';
+  const rateText = (online > 0 || burn > 0) ? ' · ' + rate : '';
+  const pillSig = `${pillClass}\0${dotClass}\0${status}\0${detailText}\0${rateText}`;
+  if (!statusPillEl || pillSig !== lastPillSig) {
+    statusPillEl ??= el('div',{class:pillClass});
+    statusPillEl.className = pillClass;
+    statusPillEl.replaceChildren(
+      el('span',{class:dotClass}),status,
+      detailText && el('span',{class:'status-detail'},detailText),
+      rateText && el('span',{class:'status-rate'},rateText));
+    lastPillSig = pillSig;
+  }
   header.replaceChildren(
     el('div',{class:'topbar wrap'},
       el('div',{class:'brand-group row'},
-        el('div',{class:'brand row'},el('img',{src:globalThis.__CB_ASSETS__?.logo||'/logo.svg',width:28,height:28,alt:''}),el('h1',{},'Colab Supervisor')),
-        el('div',{class:'status pill '+(d.offline?'red':online?'green':'')},
-          el('span',{class:'dot '+(d.offline?'off':online?'':'idle')}),status,
-          online>0 && el('span',{class:'status-detail'},' · '+count),
-          (online>0 || burn>0) && el('span',{class:'status-rate'},' · '+rate))),
+        brandEl,
+        statusPillEl),
       el('div',{class:'network row',title:t('上次同步 ','Last sync ')+clock},
         icon('wifi',13),d.proxyActive?t('代理','Proxy'):t('直连','Direct'),el('span',{class:'sync-clock'},clock)),
       el('div',{class:'top-actions actions'},
@@ -111,13 +127,16 @@ async function refresh(force=false,auto=false) {
   clearTimeout(timer);
   const before=state.data;
   const interval=Number(localStorage.getItem('interval') ?? 30);
-  const remote=force || (Date.now()>=nextRemote && (interval || !before.lastSync));
+  const idleIntervalMs=interval>0?Math.max(15000,interval*1000):60000;
+  const remote=force || (Date.now()>=nextRemote && (interval>0 || !before.lastSync));
   try {
     const snapshot=await api('overview',{force:!!force,localOnly:!remote,panelVisible:isPanelVisible()});
     if(id!==requestId) return;
     state.data={...before,...snapshot};
-    if(snapshot.lastSync && !snapshot.warming && remote) nextRemote=Date.now()+interval*1000;
-    if(snapshot.cursor && !waiting) void listen();
+    if(remote && !snapshot.warming) {
+      nextRemote=Date.now()+Math.max(Number(snapshot.syncBackoffMs)||0,idleIntervalMs);
+    }
+    if(!snapshot.dormant && snapshot.cursor && !waiting) void listen();
     const sessionsUnchanged=JSON.stringify(before.sessions)===JSON.stringify(state.data.sessions);
     if(auto && ((state.tab==='console' && sessionsUnchanged) ||
        view.querySelector?.('input:focus,textarea:focus,select:focus') ||
@@ -126,14 +145,16 @@ async function refresh(force=false,auto=false) {
        JSON.stringify(before)===JSON.stringify(state.data))) top();
     else render();
   } catch(e) {
+    if(id!==requestId) return;
     state.data.offline=true;
+    if(remote) nextRemote=Date.now()+15000;
     top();
     if(!auto) toast(e.message,'red');
   } finally {
     if(id===requestId) {
       const d=state.data;
-      const live=d.sniper.status==='running' || totals().activeJobs>0 || d.sessions.length;
-      const ms=d.warming || (!d.dormant && d.accounts.length && !d.lastSync)?1000:d.offline?8000:live?3000:interval?interval*1000:60000;
+      const live=!d.dormant && (d.sniper.status==='running' || totals().activeJobs>0 || d.sessions.length>0);
+      const ms=d.dormant?30000:live?3000:d.offline?15000:idleIntervalMs;
       timer=setTimeout(()=>refresh(false,true),document.hidden?Math.max(ms,30000):ms);
     }
   }
@@ -187,11 +208,13 @@ function scheduleVerboseRefresh() {
 
 // A single blocking local wait also catches jobs started by the CLI or Agent.
 async function listen() {
-  if(waiting || document.hidden) return;
+  if(waiting || document.hidden || state.data.dormant || !state.data.cursor) return;
   waiting=true;
+  let fastWindowStart=0, fastLoopCount=0;
   try {
     let cursor=state.data.cursor;
-    while(cursor && !document.hidden) {
+    while(cursor && !document.hidden && !state.data.dormant) {
+      const startedAt=Date.now();
       const currentWait = new AbortController();
       waitController = currentWait;
       let reply;
@@ -200,7 +223,11 @@ async function listen() {
       } finally {
         if (waitController === currentWait) waitController = null;
       }
-      if (currentWait.signal.aborted || document.hidden) break;
+      if (currentWait.signal.aborted || document.hidden || !reply || reply.status === 'aborted') break;
+      if (reply.status === 'dormant') {
+        if (!state.data.dormant) await refresh(false, true);
+        break;
+      }
       cursor=reply.cursor;
       const events = reply.events || [];
       if(events.length || reply.status==='reset') {
@@ -238,9 +265,20 @@ async function listen() {
           }
         }
       }
+      const elapsed = Date.now() - startedAt;
+      if (elapsed < 200) {
+        if (startedAt - fastWindowStart > 1000) {
+          fastWindowStart = startedAt;
+          fastLoopCount = 1;
+        } else if (++fastLoopCount > 3) {
+          await new Promise(r => setTimeout(r, 200));
+        }
+      } else {
+        fastLoopCount = 0;
+      }
     }
   } catch (err) {
-    if (!document.hidden && err?.name !== 'AbortError') setTimeout(listen,10000);
+    if (!document.hidden && !state.data.dormant && err?.name !== 'AbortError') setTimeout(listen,10000);
   }
   finally { waiting=false; }
 }

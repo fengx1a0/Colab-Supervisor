@@ -1,17 +1,16 @@
 import { execFileSync } from 'node:child_process';
 import { timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Auth } from '../../lib/auth.mjs';
-import { bridgeCall, request, runningEndpoint } from '../../lib/bridge-client.mjs';
+import { bridgeCall, daemonProcessState, request, runningEndpoint } from '../../lib/bridge-client.mjs';
 import { computeLedger, priceFor, REFERENCE_PRICES } from '../../lib/ledger.mjs';
-import { resolveProxy } from '../../lib/proxy-transport.mjs';
-import { scrubObject } from '../../lib/redact.mjs';
-import { readJson, updateJson } from '../../lib/storage.mjs';
+import { invalidateSecretsCache, markPreScrubbed, registeredSecretCount, scrubObject, secretRevision } from '../../lib/redact.mjs';
+import { dataDir, readJson, updateJson } from '../../lib/storage.mjs';
 import { listMasked } from '../../lib/vault.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -74,12 +73,64 @@ async function quickUpload({ sessionId, remotePath, base64 }) {
   }
 }
 
+const PRE_SCRUBBED = Symbol('panelPreScrubbed');
+const PRE_JSON = Symbol('panelPreJson');
+const panelJobScrubCache = new Map();
+
+function markPanelScrubbed(obj, rev = secretRevision()) {
+  if (obj && typeof obj === 'object' && rev) {
+    Object.defineProperty(obj, PRE_SCRUBBED, { value: rev, enumerable: false, configurable: true });
+  }
+  return obj;
+}
+
+function inheritPanelScrubbed(source, target) {
+  const rev = source && typeof source === 'object' ? source[PRE_SCRUBBED] : null;
+  return rev ? markPanelScrubbed(target, rev) : target;
+}
+
+function markDaemonScrubbed(obj, revBefore) {
+  const revAfter = secretRevision();
+  if (registeredSecretCount() === 0 && revBefore === revAfter) {
+    if (Array.isArray(obj?.jobs)) {
+      for (const j of obj.jobs) markPreScrubbed(j, revAfter);
+    }
+    return markPanelScrubbed(obj, revAfter);
+  }
+  if (!obj || typeof obj !== 'object') return obj;
+  let nextJobs = obj.jobs;
+  if (Array.isArray(obj.jobs)) {
+    nextJobs = obj.jobs.map(j => {
+      if (!j || typeof j !== 'object' || !j.id) return scrubObject(j);
+      const isDone = ['completed', 'failed', 'cancelled'].includes(j.status);
+      const hw = !isDone ? j.hardware : null;
+      const hwKey = hw
+        ? `${hw.vramUsedMb || 0}:${hw.gpuUtilPct || 0}:${hw.cpuUtilPct || 0}:${hw.ramUsedMb || 0}:${hw.diskUsedGb || 0}:${hw.gpuTempC || 0}:${hw.gpuPowerW || 0}:${hw.driveMounted ? 1 : 0}`
+        : '';
+      const stepsKey = !isDone && Array.isArray(j.steps)
+        ? j.steps.map(s => `${s.name}:${s.status}:${s.startedAt || 0}:${s.endedAt || 0}`).join(',')
+        : '';
+      const stamp = `${revAfter}|${j.status}|${j.sessionId || ''}|${j.updatedAt || 0}|${j.offset || 0}|${j.logTail?.length || 0}|${j.endedAt || 0}|${j.sessionStoppedAt || 0}|${j.stopResult ? 1 : 0}|${j.heartbeatAt || 0}|${j.progress || 0}|${j.connectionError || ''}|${j.error || ''}|${stepsKey}|${hwKey}`;
+      const hit = panelJobScrubCache.get(j.id);
+      if (hit && hit.stamp === stamp) return hit.value;
+      const scrubbedJob = markPreScrubbed(scrubObject(j), revAfter);
+      panelJobScrubCache.set(j.id, { stamp, value: scrubbedJob });
+      if (panelJobScrubCache.size > 128) {
+        panelJobScrubCache.delete(panelJobScrubCache.keys().next().value);
+      }
+      return scrubbedJob;
+    });
+  }
+  return markPanelScrubbed(scrubObject({ ...obj, ...(Array.isArray(obj.jobs) ? { jobs: nextJobs } : {}) }), revAfter);
+}
+
 function applyDismissedFilter(payload) {
   if (!payload || typeof payload !== 'object') return payload;
+  const prevRev = payload[PRE_SCRUBBED];
   const dismissedAt = Number(readJson('ui-dismissed.json', {})?.sniperDismissedAt) || 0;
   const s = payload.sniper;
   if (dismissedAt > 0 && s && s.status && s.status !== 'running' && (Number(s.startedAt) || 0) <= dismissedAt) {
-    return {
+    const filtered = {
       ...payload,
       sniper: {
         multiAccountRace: Boolean(s.multiAccountRace),
@@ -89,12 +140,27 @@ function applyDismissedFilter(payload) {
         logs: [],
       },
     };
+    return prevRev ? markPanelScrubbed(filtered, prevRev) : filtered;
   }
   return payload;
 }
 
-function localSnapshot() {
+const LOCAL_SNAPSHOT_FILES = [
+  'settings.json', 'daemon-state.json', 'accounts.json',
+  'vault-secrets.json', 'ui-dismissed.json', 'cu-prices.json',
+];
+let cachedLocalStamp = '';
+let cachedLocalSnap = null;
+
+export function localSnapshot() {
   try {
+    const rev = secretRevision();
+    const dir = dataDir();
+    const stamp = rev + '|' + dir + '|' + LOCAL_SNAPSHOT_FILES.map(name => {
+      const st = statSync(join(dir, name), { throwIfNoEntry: false });
+      return st ? `${st.ino}:${st.mtimeMs}:${st.ctimeMs}:${st.size}` : '';
+    }).join(',');
+    if (cachedLocalSnap && stamp === cachedLocalStamp) return cachedLocalSnap;
     const settings = { sniper: {}, ...readJson('settings.json', {}) };
     const state = readJson('daemon-state.json', {});
     const accounts = new Auth().list().map(a => ({
@@ -103,75 +169,149 @@ function localSnapshot() {
         a.lastCcu.currentBalance <= (settings.lowBalanceCu ?? 10),
     }));
     const prices = Object.fromEntries(Object.keys(REFERENCE_PRICES).map(k => [k, [priceFor(k), priceFor(k, true)]]));
-    return applyDismissedFilter(scrubObject({
-      offline: true, cursor: null, accounts, sessions: state.sessions || [], jobs: state.jobs || [],
+    const snap = markPanelScrubbed(applyDismissedFilter(scrubObject({
+      offline: false, dormant: true, warming: false,
+      cursor: null, accounts, sessions: state.sessions || [], jobs: state.jobs || [],
       pendingDrive: [], errors: {}, prices, sniper: { status: 'idle' },
       unread: (state.inbox || []).length, settings, vault: listMasked(), downloadDir,
       proxyActive: false, lastSync: accounts[0]?.lastCcu?.updatedAt ? Date.parse(accounts[0].lastCcu.updatedAt) : 0,
       watchdogStatus: { idleWarnings: [], orphans: [], leftRunning: [] },
-    }));
+    })), rev);
+    cachedLocalStamp = stamp;
+    cachedLocalSnap = snap;
+    return snap;
   } catch {
-    return {
-      offline: true, cursor: null, accounts: [], sessions: [], jobs: [], pendingDrive: [], errors: {}, prices: {},
+    return markPanelScrubbed({
+      offline: false, dormant: true, warming: false,
+      cursor: null, accounts: [], sessions: [], jobs: [], pendingDrive: [], errors: {}, prices: {},
       sniper: { status: 'idle' }, unread: 0, settings: { sniper: {} }, vault: [], downloadDir,
       proxyActive: false, watchdogStatus: { idleWarnings: [], orphans: [], leftRunning: [] },
-    };
+    });
   }
 }
 
-let cached = localSnapshot();
-let revision = 0;
+let cached = null;
+const getCached = () => (cached ??= localSnapshot());
+let mutationRevision = 0;
 let dirtyAfterMutation = false;
 const pending = new Map();
 
-function refresh(params) {
+function storeCached(next, startMutRev) {
+  if (startMutRev !== mutationRevision) return;
+  if (!next.dormant && cached && !cached.dormant && !next.lastSync && cached.lastSync) {
+    cached = inheritPanelScrubbed(next, { ...next, lastSync: cached.lastSync });
+  } else {
+    cached = next;
+  }
+}
+
+export function refresh(params) {
   const key = JSON.stringify(params);
   if (pending.has(key)) return pending.get(key);
-  const current = ++revision;
+  const startMutRev = mutationRevision;
   const update = (async () => {
     // Do not auto-spawn the daemon on passive background UI polling when dormant;
     // start it only on explicit force refresh or mutating management actions.
-    const ep = params?.force ? null : await runningEndpoint();
-    if (!params?.force && !ep) {
-      const snap = { ...localSnapshot(), offline: false, dormant: true, warming: false };
-      if (current === revision) cached = snap;
-      return snap;
+    if (!params?.force) {
+      const proc = daemonProcessState();
+      if (!proc.pidRunning || !proc.endpoint) {
+        const base = localSnapshot();
+        const snap = inheritPanelScrubbed(base, { ...base, offline: false, dormant: true, warming: false });
+        storeCached(snap, startMutRev);
+        return snap;
+      }
+      const revBefore = secretRevision();
+      let snapshot;
+      try {
+        snapshot = await request(proc.endpoint, 'panel/snapshot', params, { timeoutMs: 15000 });
+      } catch {
+        const retryEp = await runningEndpoint({ timeoutMs: 2500 });
+        if (retryEp) {
+          snapshot = await request(retryEp, 'panel/snapshot', params, { timeoutMs: 30000 });
+        } else {
+          const alive = daemonProcessState().pidRunning;
+          const prev = getCached();
+          if (alive) {
+            return applyDismissedFilter(inheritPanelScrubbed(prev, {
+              ...prev, offline: false, dormant: Boolean(prev.dormant), warming: false,
+            }));
+          }
+          const base = localSnapshot();
+          const snap = inheritPanelScrubbed(base, { ...base, offline: false, dormant: true, warming: false });
+          storeCached(snap, startMutRev);
+          return snap;
+        }
+      }
+      const result = markDaemonScrubbed(applyDismissedFilter({
+        ...snapshot, downloadDir, offline: false, dormant: false, warming: false,
+      }), revBefore);
+      if (startMutRev === mutationRevision) {
+        storeCached(result, startMutRev);
+        dirtyAfterMutation = false;
+      }
+      return result;
     }
-    const call = (action, data = {}) => ep
-      ? request(ep, action, data, { timeoutMs: 60000 })
-      : bridgeCall(action, data, { timeoutMs: 60000 });
-    const [overview, settings, vault, jobs] = await Promise.all([
-      call('overview', params), call('settings/get'), call('vault/list-masked'), call('jobs/list'),
-    ]);
-    const proxyActive = Boolean(await resolveProxy(settings).catch(() => null));
-    const result = applyDismissedFilter(scrubObject({
-      ...overview, settings, vault, jobs, downloadDir, proxyActive, offline: false, dormant: false, warming: false,
-    }));
-    if (current === revision) {
-      cached = result;
+    const revBefore = secretRevision();
+    const snapshot = await bridgeCall('panel/snapshot', params, { timeoutMs: 60000 });
+    const result = markDaemonScrubbed(applyDismissedFilter({
+      ...snapshot, downloadDir, offline: false, dormant: false, warming: false,
+    }), revBefore);
+    if (startMutRev === mutationRevision) {
+      storeCached(result, startMutRev);
       dirtyAfterMutation = false;
     }
     return result;
-  })().catch(() => applyDismissedFilter({ ...(cached.accounts?.length || cached.jobs?.length ? cached : localSnapshot()), offline: true, warming: false }))
-    .finally(() => { if (pending.get(key) === update) pending.delete(key); });
+  })().catch(() => {
+    const proc = daemonProcessState();
+    const prev = getCached();
+    if (!params?.force) {
+      if (!proc.pidRunning) {
+        const base = localSnapshot();
+        const snap = inheritPanelScrubbed(base, { ...base, offline: false, dormant: true, warming: false });
+        storeCached(snap, startMutRev);
+        return snap;
+      }
+      return applyDismissedFilter(inheritPanelScrubbed(prev, {
+        ...prev, offline: false, dormant: Boolean(prev.dormant), warming: false,
+      }));
+    }
+    const fallbackSrc = prev.accounts?.length || prev.jobs?.length ? prev : localSnapshot();
+    return applyDismissedFilter(inheritPanelScrubbed(fallbackSrc, {
+      ...fallbackSrc, offline: true, dormant: false, warming: false,
+    }));
+  }).finally(() => { if (pending.get(key) === update) pending.delete(key); });
   pending.set(key, update);
   return update;
 }
 
-async function overview({ localOnly, force, accelerator, highMem, panelVisible }) {
+export async function overview({ localOnly, force, accelerator, highMem, panelVisible } = {}) {
   const vis = panelVisible !== undefined ? { panelVisible: Boolean(panelVisible) } : {};
   if (force) return refresh({ force: true, accelerator, highMem, ...vis });
   const update = refresh({ localOnly: Boolean(localOnly), accelerator, highMem, ...vis });
-  if (dirtyAfterMutation) return update;
+  if (dirtyAfterMutation || localOnly) return update;
   let timer;
   try {
     const response = await Promise.race([
       update,
       new Promise(resolve => {
-        timer = setTimeout(() => resolve(applyDismissedFilter({ ...cached, warming: true })), 180);
+        timer = setTimeout(() => {
+          const proc = daemonProcessState();
+          const prev = getCached();
+          if (proc.pidRunning && prev.dormant) {
+            resolve(refresh({ localOnly: true, accelerator, highMem, ...vis }));
+            return;
+          }
+          resolve(applyDismissedFilter(inheritPanelScrubbed(prev, {
+            ...prev,
+            offline: false,
+            dormant: !proc.pidRunning,
+            warming: false,
+          })));
+        }, 2500);
       }),
     ]);
-    if (localOnly && !response.lastSync && !response.warming && !response.offline && !response.dormant) {
+    if (localOnly && !response.lastSync && !response.warming && !response.offline &&
+        !response.dormant && !response.syncBackoffMs) {
       void refresh({ localOnly: false, ...vis });
     }
     return response;
@@ -198,8 +338,8 @@ async function dispatch(data, signal) {
     if (ep) {
       await request(ep, 'sniper/dismiss', { startedAt: sniperDismissedAt }, { timeoutMs: 3000 }).catch(() => null);
     }
-    cached = applyDismissedFilter(cached);
-    revision++;
+    if (cached) cached = applyDismissedFilter(cached);
+    mutationRevision++;
     dirtyAfterMutation = true;
     pending.clear();
     return { dismissed: true, sniperDismissedAt };
@@ -213,28 +353,58 @@ async function dispatch(data, signal) {
           signal?.addEventListener('abort', () => { clearTimeout(t); resolve(); }, { once: true });
         });
       }
-      return action === 'wait' ? { status: 'dormant', cursor: null, events: [] } : { events: [], cursor: null };
+      return markPanelScrubbed(action === 'wait' ? { status: 'dormant', cursor: null, events: [] } : { events: [], cursor: null });
     }
-    return request(ep, action, params, {
-      timeoutMs: Math.max(60000, (params.timeoutSec || 0) * 1000 + 10000),
-      signal,
-    });
+    const revBefore = secretRevision();
+    try {
+      const reply = await request(ep, action, params, {
+        timeoutMs: Math.max(60000, (params.timeoutSec || 0) * 1000 + 10000),
+        signal,
+      });
+      return markDaemonScrubbed(reply, revBefore);
+    } catch (err) {
+      if (action === 'wait' && !signal?.aborted) {
+        const stillUp = daemonProcessState().pidRunning && Boolean(await runningEndpoint({ timeoutMs: 400 }));
+        if (!stillUp) {
+          cached = null;
+          return markPanelScrubbed({ status: 'dormant', cursor: null, events: [] });
+        }
+      }
+      throw err;
+    }
   }
   const result = await bridgeCall(action, params, signal ? { signal } : {});
-  revision++;
+  invalidateSecretsCache();
+  mutationRevision++;
   dirtyAfterMutation = true;
   pending.clear();
   return result;
 }
 
-async function panel(data, signal) {
+export async function panel(data, signal) {
   const extra = [
     data?.action === 'vault/upsert' ? data.params?.value : undefined,
     data?.action === 'accounts/oauth-complete' ? data.params?.code : undefined,
     data?.params?.customClientConfig?.client_secret,
-  ];
+  ].filter(v => typeof v === 'string' && v);
   try {
     const body = await dispatch(data, signal);
+    const currentRev = secretRevision();
+    if (body && typeof body === 'object' && extra.length === 0 && body[PRE_SCRUBBED] === currentRev) {
+      const cachedJson = body[PRE_JSON];
+      if (cachedJson && cachedJson.rev === currentRev) {
+        return { status: 200, body: cachedJson.json };
+      }
+      const json = JSON.stringify(body);
+      if (!Object.isFrozen(body)) {
+        Object.defineProperty(body, PRE_JSON, {
+          value: { rev: currentRev, json },
+          enumerable: false,
+          configurable: true,
+        });
+      }
+      return { status: 200, body: json };
+    }
     return { status: 200, body: JSON.stringify(scrubObject(body, extra)) };
   } catch (error) {
     const status = error.status >= 400 && error.status < 600 ? error.status : 502;
@@ -262,19 +432,49 @@ function transformModule(moduleId, source) {
   return `__cb[${JSON.stringify(moduleId)}] = {};\n(function() {\n${code}${tail}\n})();`;
 }
 
+function bootSnapshotPayload() {
+  const proc = daemonProcessState();
+  const currentRev = secretRevision();
+  const src = proc.pidRunning && cached && !cached.dormant ? cached : localSnapshot();
+  const payload = applyDismissedFilter(inheritPanelScrubbed(src, {
+    ...src,
+    offline: false,
+    dormant: !proc.pidRunning,
+    warming: false,
+  }));
+  return payload[PRE_SCRUBBED] === currentRev ? payload : scrubObject(payload);
+}
+
+const BUNDLE_WATCH_FILES = [
+  join(here, '../../assets/logo.svg'),
+  join(here, 'hardware.svg'),
+  join(here, 'ui.js'),
+  join(here, 'forms.js'),
+  join(here, 'dashboard.js'),
+  join(here, 'workbench.js'),
+  join(here, 'app.js'),
+];
+let cachedBundleStamp = '';
+let cachedBundleCore = '';
+
 async function bundleClassicApp() {
-  const [logo, hardware, ...modules] = await Promise.all([
-    readFile(join(here, '../../assets/logo.svg')),
-    readFile(join(here, 'hardware.svg')),
-    ...['ui.js', 'forms.js', 'dashboard.js', 'workbench.js', 'app.js'].map(f => readFile(join(here, f), 'utf8')),
-  ]);
-  const assets = {
-    logo: 'data:image/svg+xml;base64,' + logo.toString('base64'),
-    hardware: 'data:image/svg+xml;base64,' + hardware.toString('base64'),
-  };
-  const order = ['./ui.js', './forms.js', './dashboard.js', './workbench.js', './app.js'];
-  const parts = order.map((id, i) => transformModule(id, modules[i]));
-  return `(function() {
+  const stamp = BUNDLE_WATCH_FILES.map(p => {
+    const st = statSync(p, { throwIfNoEntry: false });
+    return st ? `${st.ino}:${st.mtimeMs}:${st.size}` : '';
+  }).join(',');
+  if (!cachedBundleCore || stamp !== cachedBundleStamp) {
+    const [logo, hardware, ...modules] = await Promise.all([
+      readFile(join(here, '../../assets/logo.svg')),
+      readFile(join(here, 'hardware.svg')),
+      ...['ui.js', 'forms.js', 'dashboard.js', 'workbench.js', 'app.js'].map(f => readFile(join(here, f), 'utf8')),
+    ]);
+    const assets = {
+      logo: 'data:image/svg+xml;base64,' + logo.toString('base64'),
+      hardware: 'data:image/svg+xml;base64,' + hardware.toString('base64'),
+    };
+    const order = ['./ui.js', './forms.js', './dashboard.js', './workbench.js', './app.js'];
+    const parts = order.map((id, i) => transformModule(id, modules[i]));
+    cachedBundleCore = `(function() {
   if (globalThis.__CB_BOOTED__) return;
   globalThis.__CB_BOOTED__ = true;
   globalThis.__CB_ASSETS__ = ${JSON.stringify(assets)};
@@ -287,6 +487,10 @@ ${parts.join('\n')}
     console.error('[Colab Supervisor]', err);
   }
 })();\n`;
+    cachedBundleStamp = stamp;
+  }
+  const bootHeader = `globalThis.__CB_BOOT_DATA__ = ${JSON.stringify(bootSnapshotPayload()).replace(/</g, '\\u003c')};\n`;
+  return bootHeader + cachedBundleCore;
 }
 
 function rewriteHtmlTokens(html, token, conversationId = '') {
@@ -501,10 +705,13 @@ async function standalone(port) {
   });
 }
 
-if (process.env.COLAB_PANEL_STANDALONE_PORT !== undefined) {
-  await standalone(Number(process.env.COLAB_PANEL_STANDALONE_PORT));
-} else if (process.env.ANTIGRAVITY_SIDECAR_WEB_PORT) {
-  await hosted();
-} else {
-  throw Error('Run with Antigravity or set COLAB_PANEL_STANDALONE_PORT=0');
+const isDirectMain = process.argv[1] === fileURLToPath(import.meta.url);
+if (isDirectMain) {
+  if (process.env.COLAB_PANEL_STANDALONE_PORT !== undefined) {
+    await standalone(Number(process.env.COLAB_PANEL_STANDALONE_PORT));
+  } else if (process.env.ANTIGRAVITY_SIDECAR_WEB_PORT) {
+    await hosted();
+  } else {
+    throw Error('Run with Antigravity or set COLAB_PANEL_STANDALONE_PORT=0');
+  }
 }

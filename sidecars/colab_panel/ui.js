@@ -4,8 +4,12 @@ function readLocal(key) {
 }
 
 const browserLang = globalThis.window?.navigator?.language;
+const bootData = globalThis.__CB_BOOT_DATA__;
 export const state = {
-  data:{accounts:[],sessions:[],jobs:[],vault:[],settings:{},sniper:{},watchdogStatus:{},prices:{}},
+  data: {
+    dormant: true, accounts: [], sessions: [], jobs: [], vault: [], settings: {}, sniper: {}, watchdogStatus: {}, prices: {},
+    ...(bootData && typeof bootData === 'object' ? bootData : {}),
+  },
   lang:readLocal('language') || (browserLang ? (/^zh\b/i.test(browserLang) ? 'zh' : 'en') : 'zh'),
   tab:'pool', workspace:''
 };

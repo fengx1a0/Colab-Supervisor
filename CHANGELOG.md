@@ -8,6 +8,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [1.1.6] - 2026-12-24
+
+### Fixed
+- **Long-Running Daemon CPU Burn & Redaction Complexity (`73% → <1%` CPU)**: Capped in-memory registered runtime proxy JWT tokens (`lib/redact.mjs`) to a bounded 96-slot LRU ring, compiled secret redaction into a cached single-pass `RegExp`, and added revision-stamped per-job scrub caching (`JobRunner.#scrubCache`), cutting full snapshot serialization after 2,500 token refreshes + 48 historical jobs from `~720–2,560 ms` down to `~6.8 ms`.
+- **Sidebar `Standby ↔ Syncing` Flicker & 1-Second Poll Storm**: Consolidated 5 per-poll HTTP requests + `scutil --proxy` checks into a single `panel/snapshot` IPC route, removed the hair-trigger `180ms` `warming: true` race that dropped UI polling to `1s` without advancing `nextRemote`, hydrated initial boot state (`__CB_BOOT_DATA__`), and preserved live daemon state whenever the daemon PID is running so the header badge never flickers between `Standby`, `Syncing`, and `Idle`.
+- **Offline Network/Disk Hammering & `scutil --proxy` Subprocess Deduplication**: Added exponential offline sync backoff (`15s → 30s → 60s → 120s`), deduplicated concurrent macOS `/usr/sbin/scutil --proxy` checks with a 60s cache, dirty-checked `daemon-state.json` writes so `700+ KB` state files are never rewritten on repeated `fetch failed` errors, and suppressed false `cleanup_failed` inbox alerts during local Wi-Fi outages.
+- **30-Minute Idle Daemon Auto-Exit & Zombie Cloud Session Reaper**: Marked all passive sidecar UI inspection routes (`panel/snapshot`, `overview`, `jobs/list`, `settings/get`, `vault/list-masked`, `wait`, `inbox` peek) as passive so open sidebar tabs no longer block `daemonIdleMs` (30m) auto-shutdown, and pruned remotely reclaimed/expired sessions from `sessions` once confirmed absent from Google Colab's `assignments` (with full sniper/allocation guards).
+
+---
+
 ## [1.1.5] - 2026-12-24
 
 ### Changed
@@ -81,6 +91,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Remote Jupyter Console, Notebook Runner & Auto-Mounted Google Drive**: Interactive Python / Shell / `%%bash` execution with inline Matplotlib plots, end-to-end `.ipynb` execution, cloud file browser, and silent automatic `/content/drive` mounting after one-time browser consent.
 - **Multi-Account CU Ledger, Local `0600` Secret Vault & Watchdog**: One-click `colab-cli` credential import and multi-account OAuth login, live Compute Unit balance and burn tracking, automatic `HF_TOKEN` / `WANDB_API_KEY` injection, keepalive pulses, 30-minute unattended idle auto-release, and HTTP / HTTPS / SOCKS5 proxy support.
 
+[1.1.6]: https://github.com/fengx1a0/Colab-Supervisor/compare/v1.1.5...v1.1.6
 [1.1.5]: https://github.com/fengx1a0/Colab-Supervisor/compare/v1.1.4...v1.1.5
 [1.1.4]: https://github.com/fengx1a0/Colab-Supervisor/compare/v1.1.3...v1.1.4
 [1.1.3]: https://github.com/fengx1a0/Colab-Supervisor/compare/v1.1.2...v1.1.3

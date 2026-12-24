@@ -82,7 +82,7 @@ export async function startDaemon(options = {}) {
       service.adopting.size > 0
     )
   );
-  const server = http.createServer(async (req, res) => {
+  const server = http.createServer({ noDelay: true }, async (req, res) => {
     res.setHeader('Cache-Control','no-store');
     const respond = (status, payload, etag = false) => {
       const data = JSON.stringify(scrubObject(payload ?? {ok:true}));
@@ -91,12 +91,21 @@ export async function startDaemon(options = {}) {
         res.setHeader('ETag', tag);
         if (req.headers['if-none-match'] === tag) return res.writeHead(304).end();
       }
-      res.writeHead(status, {'Content-Type':'application/json; charset=utf-8'}).end(data);
+      const buf = Buffer.from(data, 'utf8');
+      res.writeHead(status, {
+        'Content-Type':'application/json; charset=utf-8',
+        'Content-Length':buf.length,
+      }).end(buf);
     };
     try {
       const received = Buffer.from(req.headers['x-colab-bridge-token'] || '');
       if (received.length !== token.length || !timingSafeEqual(received, Buffer.from(token))) {
         return res.writeHead(401).end('{"error":"Unauthorized"}');
+      }
+      if ((req.method === 'GET' || req.method === 'POST') &&
+          (req.url === '/api/health' || req.url?.startsWith('/api/health?'))) {
+        return res.writeHead(200, {'Content-Type':'application/json; charset=utf-8'})
+          .end(JSON.stringify({ok:true, instanceId, pid:process.pid}));
       }
       const url = new URL(req.url, 'http://127.0.0.1');
       if (url.pathname === '/events' && req.method === 'GET') return stream(req, res, service.events, url);
@@ -105,15 +114,22 @@ export async function startDaemon(options = {}) {
       if (req.method !== 'POST' && !(req.method === 'GET' && readOnly.has(route))) {
         return respond(405, {error:'Use POST for actions'});
       }
-      if (route === 'health') return respond(200, {instanceId, pid:process.pid});
       if (route === 'daemon/stop') {
         res.once('finish', close);
         return respond(200, {stopping:true});
       }
       const params = await parameters(req, url);
-      const passive = route === 'wait' || (route === 'inbox' && params.peek) || (route === 'overview' && params.localOnly);
+      const passive = (
+        route === 'wait' ||
+        (route === 'panel/snapshot' && !params.force) ||
+        (route === 'overview' && !params.force) ||
+        route === 'jobs/list' || route === 'jobs/get' || route === 'jobs/logs' ||
+        route === 'settings/get' || route === 'vault/list-masked' ||
+        route === 'accounts/list' || route === 'sniper/status' || route === 'console/history' ||
+        (route === 'inbox' && Boolean(params.peek))
+      );
       if (!passive) lastDemandAt = Date.now();
-      if (route !== 'inbox' && !(route === 'overview' && params.localOnly)) await boot;
+      if (route !== 'inbox' && !((route === 'overview' || route === 'panel/snapshot') && params.localOnly)) await boot;
       const controller = new AbortController();
       res.on('close', () => controller.abort());
       const result = await api(service, route, params, controller.signal);
@@ -129,6 +145,7 @@ export async function startDaemon(options = {}) {
   function close() {
     closing ??= (async () => {
       clearInterval(idleTimer);
+      fs.rmSync(path.join(dataDir(), 'daemon-endpoint.json'), {force:true});
       const closed = new Promise(resolve => server.close(resolve));
       server.closeAllConnections();
       try {

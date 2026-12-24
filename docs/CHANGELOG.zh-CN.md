@@ -8,6 +8,16 @@
 
 ---
 
+## [1.1.6] - 2026-12-24
+
+### 问题修复 (Fixed)
+- **长时运行后台高 CPU 占用根治（实测断网负载从 `~73.9%` 降至 `0.35%`）**：将 `lib/redact.mjs` 中随云端同步不断累积的动态 JWT 令牌限制为 `96` 条 LRU 有界缓存，改为单次预编译组合正则脱敏，并为历史训练任务增加按密钥版本绑定的脱敏结果缓存（`JobRunner.#scrubCache`），使 2,500 次令牌刷新 + 48 条 32KB 历史任务下的全量快照耗时从 `~720–2560 ms` 降至 `~6.8 ms`。
+- **消除侧边栏「待命 ↔ 同步中/刷新」频繁跳变与 1 秒轮询风暴**：将侧边栏每次刷新的 5 次独立 IPC 请求与 `scutil --proxy` 调用合并为单次 `panel/snapshot` 快照请求；移除 `180ms` 超时即标记 `warming: true` 并退化为 `1s` 高频轮询且不推进 `nextRemote` 的竞态逻辑；注入首屏实时进程态（`__CB_BOOT_DATA__`）并在守护进程 PID 存活期间锁定非待命状态，彻底消除顶栏徽章跳变。
+- **断网期间指数退避、磁盘写入去重与代理探测合并**：为云端账号同步加入断网指数退避（`15s → 30s → 60s → 120s`），对 macOS `/usr/sbin/scutil --proxy` 增加并发去重与 60 秒结果缓存；`daemon-state.json` 仅在实际持久化字段变更时落盘（断网期间 `0` 次重复 `fsync` 写入），并拦截本机断网引发的误报 `cleanup_failed` 告警。
+- **修复满 30 分钟空闲自动退出失效与云端已回收僵尸会话清理**：将侧边栏全部被动只读查询路由（`panel/snapshot`、`overview`、`jobs/list`、`settings/get`、`vault/list-masked`、`wait`、`inbox` peek）纳入 `passive` 判定，避免开着侧边栏阻止守护进程 30 分钟无任务自动退出；当云端 `assignments` 确认非抢卡/非启动态旧会话已被 Google 回收时自动清理本地残留会话。
+
+---
+
 ## [1.1.5] - 2026-12-24
 
 ### 优化与变更 (Changed)
@@ -81,6 +91,7 @@
 - **远程交互终端、Notebook 执行与 Google Drive 自动挂载**：侧边栏直连云端 Jupyter 内核运行 Python / Shell / `%%bash` 并内联渲染 Matplotlib 图表，支持本地 `.ipynb` 云端执行、可视化云端文件浏览传输，以及一次授权后新实例全自动挂载 `/content/drive`。
 - **多账号 CU 账本、本机 `0600` 密钥库与防空烧看门狗**：支持一键导入 `colab-cli` 登录态与多账号 OAuth 登录、实时算力余额与消耗速率统计、`HF_TOKEN` / `WANDB_API_KEY` 自动注入、定时保活脉冲、无操作满 30 分钟自动关机防空烧，以及 HTTP / HTTPS / SOCKS5 代理配置与测速。
 
+[1.1.6]: https://github.com/fengx1a0/Colab-Supervisor/compare/v1.1.5...v1.1.6
 [1.1.5]: https://github.com/fengx1a0/Colab-Supervisor/compare/v1.1.4...v1.1.5
 [1.1.4]: https://github.com/fengx1a0/Colab-Supervisor/compare/v1.1.3...v1.1.4
 [1.1.3]: https://github.com/fengx1a0/Colab-Supervisor/compare/v1.1.2...v1.1.3
