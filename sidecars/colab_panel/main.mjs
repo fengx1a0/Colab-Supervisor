@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import { existsSync, readFileSync, statSync } from 'node:fs';
@@ -45,7 +45,7 @@ const actions = new Set([
   'console/history', 'console/clear-history', 'console/run-notebook', 'console/install-packages',
   'files/list', 'files/upload', 'files/download', 'files/delete',
   'vault/list-masked', 'vault/upsert', 'vault/verify-hf', 'vault/delete',
-  'settings/get', 'settings/update', 'settings/test-proxy', 'inbox', 'wait',
+  'settings/get', 'settings/update', 'settings/test-proxy', 'ui/open-external', 'inbox', 'wait',
 ]);
 const uploadLimit = 20 * 1024 ** 2;
 const downloadDir = join(homedir(), 'Downloads');
@@ -318,12 +318,39 @@ export async function overview({ localOnly, force, accelerator, highMem, panelVi
   } finally { clearTimeout(timer); }
 }
 
+const EXTERNAL_HOST_ALLOWLIST = new Set([
+  'accounts.google.com',
+  'colab.research.google.com',
+  'sdk.cloud.google.com',
+  'huggingface.co',
+]);
+
+function openSystemBrowser(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim() || rawUrl.length > 8192) invalid('Invalid external URL');
+  let parsed;
+  try { parsed = new URL(rawUrl.trim()); } catch { invalid('Invalid external URL'); }
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password ||
+      !EXTERNAL_HOST_ALLOWLIST.has(parsed.hostname)) {
+    invalid('External URL host is not allowlisted', 403);
+  }
+  const href = parsed.href;
+  if (process.platform === 'darwin') {
+    execFile('/usr/bin/open', [href], { timeout: 5000 }, () => {});
+  } else if (process.platform === 'win32') {
+    execFile('rundll32.exe', ['url.dll,FileProtocolHandler', href], { timeout: 5000 }, () => {});
+  } else {
+    execFile('xdg-open', [href], { timeout: 5000 }, () => {});
+  }
+  return { opened: true };
+}
+
 async function dispatch(data, signal) {
   if (!data || !Object.hasOwn(data, 'action')) invalid('Expected action');
   const { action, params = {} } = data;
   if (!params || typeof params !== 'object' || Array.isArray(params)) invalid('Expected object params');
   if (action === 'overview') return overview(params);
   if (action === 'files/quick-upload') return quickUpload(params);
+  if (action === 'ui/open-external') return openSystemBrowser(params.url);
   if (!actions.has(action)) invalid('Unknown panel action', 404);
   if (action === 'sniper/dismiss') {
     const prev = Number(readJson('ui-dismissed.json', {})?.sniperDismissedAt) || 0;

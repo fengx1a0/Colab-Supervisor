@@ -8,6 +8,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [1.1.8] - 2026-12-24
+
+### Fixed
+- **System-Browser Google Drive Consent & Stable State Token**: Replaced internal WebView `window.open()` popups (which lacked Google/Colab `gsession` cookies and caused infinite sign-in loops on `response_type=none+gsession`) with Antigravity host `window.sidecar.ui.openExternal` + native OS browser fallback (`ui/open-external`), added one-click **Copy link** / **New link** controls and explicit target-account display in the Drive consent drawer, and removed background `2.5s` `dryrun=true` polling so Google's ephemeral OAuth `state.token` is never rotated while the user is approving access.
+
+---
+
 ## [1.1.7] - 2026-12-24
 
 ### Changed
@@ -101,6 +108,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Remote Jupyter Console, Notebook Runner & Auto-Mounted Google Drive**: Interactive Python / Shell / `%%bash` execution with inline Matplotlib plots, end-to-end `.ipynb` execution, cloud file browser, and silent automatic `/content/drive` mounting after one-time browser consent.
 - **Multi-Account CU Ledger, Local `0600` Secret Vault & Watchdog**: One-click `colab-cli` credential import and multi-account OAuth login, live Compute Unit balance and burn tracking, automatic `HF_TOKEN` / `WANDB_API_KEY` injection, keepalive pulses, 30-minute unattended idle auto-release, and HTTP / HTTPS / SOCKS5 proxy support.
 
+[1.1.8]: https://github.com/fengx1a0/Colab-Supervisor/compare/v1.1.7...v1.1.8
 [1.1.7]: https://github.com/fengx1a0/Colab-Supervisor/compare/v1.1.6...v1.1.7
 [1.1.6]: https://github.com/fengx1a0/Colab-Supervisor/compare/v1.1.5...v1.1.6
 [1.1.5]: https://github.com/fengx1a0/Colab-Supervisor/compare/v1.1.4...v1.1.5

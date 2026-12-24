@@ -147,6 +147,41 @@ export async function mutate(action, params={}) {
   return value;
 }
 
+export async function openExternalUrl(rawUrl) {
+  const clean = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+  if (!/^https?:\/\//i.test(clean)) throw new Error('Invalid URL');
+  if (typeof window !== 'undefined' && typeof window.sidecar?.ui?.openExternal === 'function') {
+    window.sidecar.ui.openExternal(clean);
+    return;
+  }
+  try {
+    await api('ui/open-external', { url: clean });
+    return;
+  } catch {}
+  if (typeof window !== 'undefined') window.open(clean, '_blank', 'noopener,noreferrer');
+}
+
+export async function copyToClipboard(text) {
+  const str = String(text ?? '');
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(str);
+      return true;
+    }
+  } catch {}
+  if (typeof document === 'undefined') return false;
+  const area = document.createElement('textarea');
+  area.value = str;
+  area.setAttribute('readonly', '');
+  area.style.cssText = 'position:fixed;top:-9999px;left:-9999px;opacity:0';
+  document.body.append(area);
+  area.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch {}
+  area.remove();
+  return ok;
+}
+
 export function closeDrawer() {
   if (typeof document === 'undefined') return;
   const list = document.querySelectorAll ? [...document.querySelectorAll('dialog#drawer')] : [];

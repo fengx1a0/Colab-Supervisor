@@ -8,6 +8,13 @@
 
 ---
 
+## [1.1.8] - 2026-12-24
+
+### 问题修复 (Fixed)
+- **修复 Google Drive 授权落入内置弹窗导致反复登录失效的问题**：将云盘授权、账号 OAuth 登录与打开 Colab 网页统一改为调用宿主 `window.sidecar.ui.openExternal` + 原生系统默认浏览器兜底（`ui/open-external`），直接调起外部 Chrome / Safari 复用已有登录态完成 `gsession` 回调，彻底解决内置隔离弹窗循环要求登录的问题；同时移除等待期间每 `2.5s` 盲轮询 `dryrun=true` 避免后台刷新覆盖 `state.token`，并在授权抽屉新增目标账号提示、**复制授权链接**（方便粘贴到指定 Chrome 多账号窗口）、**刷新链接**与切回窗口自动检测挂载。
+
+---
+
 ## [1.1.7] - 2026-12-24
 
 ### 优化与变更 (Changed)
@@ -101,6 +108,7 @@
 - **远程交互终端、Notebook 执行与 Google Drive 自动挂载**：侧边栏直连云端 Jupyter 内核运行 Python / Shell / `%%bash` 并内联渲染 Matplotlib 图表，支持本地 `.ipynb` 云端执行、可视化云端文件浏览传输，以及一次授权后新实例全自动挂载 `/content/drive`。
 - **多账号 CU 账本、本机 `0600` 密钥库与防空烧看门狗**：支持一键导入 `colab-cli` 登录态与多账号 OAuth 登录、实时算力余额与消耗速率统计、`HF_TOKEN` / `WANDB_API_KEY` 自动注入、定时保活脉冲、无操作满 30 分钟自动关机防空烧，以及 HTTP / HTTPS / SOCKS5 代理配置与测速。
 
+[1.1.8]: https://github.com/fengx1a0/Colab-Supervisor/compare/v1.1.7...v1.1.8
 [1.1.7]: https://github.com/fengx1a0/Colab-Supervisor/compare/v1.1.6...v1.1.7
 [1.1.6]: https://github.com/fengx1a0/Colab-Supervisor/compare/v1.1.5...v1.1.6
 [1.1.5]: https://github.com/fengx1a0/Colab-Supervisor/compare/v1.1.4...v1.1.5

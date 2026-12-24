@@ -1,4 +1,4 @@
-import {state,t,el,btn,icon,iconBtn,pill,drawer,closeDrawer,drawerModeTabs,field,toggle,toast,api,mutate,refresh,confirmAction} from './ui.js';
+import {state,t,el,btn,icon,iconBtn,pill,drawer,closeDrawer,drawerModeTabs,field,toggle,toast,api,mutate,refresh,openExternalUrl,copyToClipboard,confirmAction} from './ui.js';
 
 const active=()=>state.data.accounts.find(a=>a.isActive);
 const section=(title,...children)=>el('section',{class:'form-section stack'},el('h3',{},title),children);
@@ -9,7 +9,7 @@ const switcher=(label,checked,onchange)=>{
   return {node,input:node.querySelector('input')};
 };
 const columns=(...fields)=>el('div',{class:'fields'},fields);
-const link=(label,href)=>el('a',{class:'btn primary',href,target:'_blank',rel:'noopener noreferrer'},icon('external-link'),label);
+const link=(label,href)=>btn(label,'external-link',()=>openExternalUrl(href),'primary');
 export const specs=['H100','A100_80G','G4','A100_40G','V6E1','L4','T4','V5E1','CPU'];
 const labels={H100:'H100',A100_80G:'A100 80G',G4:'G4',A100_40G:'A100 40G',V6E1:'v6e-1',L4:'L4',T4:'T4',V5E1:'v5e-1',CPU:'CPU',A100:'A100'};
 export function normalizeSpecToken(raw) {
@@ -705,38 +705,89 @@ export function login() {
 }
 
 export function driveConsent(challenge) {
+  let current={...challenge};
+  let openedAt=0;
+  let completing=false;
+  const sess=state.data.sessions?.find(x=>x.id===current.sessionId);
+  const acctEmail=current.email || state.data.accounts?.find(a=>a.id===sess?.accountId)?.email || '';
+  const acctHint=acctEmail
+    ? el('div',{class:'drive-acct-hint'},
+        t('请确认系统浏览器中选择账号：','Select this Google account in your system browser: '),
+        el('strong',{class:'mono'},acctEmail))
+    : null;
   const statusLine=el('div',{class:'drive-watch row'},
     icon('loader',13),
-    el('span',{},t('Colab 按单台实例隔离云盘授权：网页点击允许后约 2 秒自动挂载至 /content/drive（本实例重启内核免重授）',
-      'Colab isolates Drive access per VM: mounts at /content/drive within ~2s after approval (persists across kernel restarts on this VM)')));
-  const openBtn=btn(t('打开 Google Drive 授权页面','Open Google Drive consent page'),'external-link',()=>{
-    window.open(challenge.consentUrl,'_blank','noopener,noreferrer');
-    statusLine.lastChild.textContent=t('已打开浏览器，正在自动检测授权完成…','Browser opened — waiting to auto-complete mount…');
+    el('span',{},t('点击下方按钮将在系统默认浏览器（Chrome / Safari）打开授权页；点击允许后切回窗口即可自动挂载至 /content/drive',
+      'Opens in your default system browser (Chrome / Safari); after clicking Allow, return here to mount /content/drive')));
+  const openBtn=btn(t('在系统浏览器打开授权页面','Open consent in system browser'),'external-link',async()=>{
+    openedAt=Date.now();
+    await openExternalUrl(current.consentUrl);
+    statusLine.lastChild.textContent=t('已在系统浏览器打开授权页，点击“允许”后切回本窗口或点下方按钮完成挂载…',
+      'Opened in system browser — click Allow there, then return here or click below…');
   },'primary');
+  const copyBtn=btn(t('复制授权链接','Copy link'),'copy',async()=>{
+    openedAt=Date.now();
+    const ok=await copyToClipboard(current.consentUrl);
+    toast(ok?t('已复制授权链接，可粘贴至对应账号的 Chrome 窗口打开','Copied consent link — paste into your Chrome profile'):t('复制失败','Copy failed'),ok?'':'amber');
+  },'ghost');
+  const refreshBtn=btn(t('刷新链接','New link'),'refresh-cw',async()=>{
+    await api('runtimes/cancel-drive',{sessionId:current.sessionId}).catch(()=>{});
+    const next=await mutate('runtimes/mount-drive',{sessionId:current.sessionId,refreshUrl:true});
+    if(next?.mounted) {
+      panel.close();
+      toast(t('Google Drive 已挂载至 /content/drive','Google Drive mounted at /content/drive'));
+      return;
+    }
+    if(next?.consentUrl) {
+      current={...current,...next};
+      toast(t('已生成新的授权链接','Generated a fresh consent link'));
+    }
+  },'ghost');
   const card=el('div',{class:'drive-consent-box stack'},
     el('div',{class:'between'},
-      el('strong',{},t('Google Drive 会话授权','Google Drive Session Consent')),
-      pill(t('自动检测中','Auto-detecting'),'blue')),
+      el('strong',{},t('Google Drive 单机授权','Google Drive VM Consent')),
+      pill(t('系统浏览器','System Browser'),'blue')),
+    acctHint,
     openBtn,
+    el('div',{class:'row drive-sub-actions'},copyBtn,refreshBtn),
     statusLine);
-  const panel=drawer(t('Google Drive 授权','Google Drive Consent'),[card],
-    t('已授权，立即检测','Authorized, check now'),async()=>{
-      await mutate('runtimes/complete-drive',{sessionId:challenge.sessionId,msgId:challenge.msgId});
-      toast(t('Google Drive 已挂载至 /content/drive','Google Drive mounted at /content/drive'));
-    });
-  const watch=setInterval(async()=>{
+
+  const tryComplete=async silent=>{
+    if(completing) return false;
+    completing=true;
     try {
-      await state.refresh(false,true);
-      const s=state.data.sessions?.find(x=>x.id===challenge.sessionId);
-      const stillPending=state.data.pendingDrive?.some(c=>c.sessionId===challenge.sessionId);
-      if(s?.drive?.mounted || (!stillPending && s?.hardware?.driveMounted)) {
-        clearInterval(watch);
-        panel.close();
-        toast(t('Google Drive 已自动挂载至 /content/drive','Google Drive mounted at /content/drive'));
+      await mutate('runtimes/complete-drive',{sessionId:current.sessionId,msgId:current.msgId});
+      toast(t('Google Drive 已挂载至 /content/drive','Google Drive mounted at /content/drive'));
+      return true;
+    } catch(err) {
+      await state.refresh(false,true).catch(()=>{});
+      const updated=state.data.pendingDrive?.find(c=>c.sessionId===current.sessionId);
+      if(updated?.consentUrl) current={...current,...updated};
+      const latest=state.data.sessions?.find(x=>x.id===current.sessionId);
+      if(latest?.drive?.mounted || latest?.hardware?.driveMounted) {
+        toast(t('Google Drive 已挂载至 /content/drive','Google Drive mounted at /content/drive'));
+        return true;
       }
-    } catch {}
-  },1800);
-  panel.addEventListener('close',()=>clearInterval(watch),{once:true});
+      if(!silent) throw err;
+      return false;
+    } finally {
+      completing=false;
+    }
+  };
+
+  const panel=drawer(t('Google Drive 授权','Google Drive Consent'),[card],
+    t('我已在浏览器允许，立即挂载','Approved — mount now'),async()=>await tryComplete(false));
+
+  const onWindowFocus=()=>{
+    if(!openedAt || Date.now()-openedAt<1200 || completing) return;
+    setTimeout(async()=>{
+      if(!panel.open || completing) return;
+      const done=await tryComplete(true);
+      if(done && panel.open) panel.close();
+    },350);
+  };
+  window.addEventListener('focus',onWindowFocus);
+  panel.addEventListener('close',()=>window.removeEventListener('focus',onWindowFocus),{once:true});
 }
 
 function grants(a) {

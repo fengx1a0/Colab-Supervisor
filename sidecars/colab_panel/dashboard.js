@@ -1,4 +1,4 @@
-import {state,t,el,icon,btn,iconBtn,pill,toggle,toast,api,mutate,confirmAction} from './ui.js';
+import {state,t,el,icon,btn,iconBtn,pill,toggle,toast,api,mutate,openExternalUrl,confirmAction} from './ui.js';
 import {openCreate,openSpecDetail,editAccount,login,driveConsent,specs,HARDWARE_SPECS,specLabel,rate,normalizeSpecToken} from './forms.js';
 
 const row=(...kids)=>el('div',{class:'row'},kids);
@@ -457,8 +457,11 @@ export function sniper() {
     failed && errText && !limitCard &&
       el('div',{class:'sniper-note '+(s.lastError==='CAPACITY_UNAVAILABLE'?'amber':'red')},sniperErrorText(errText)),
     s.tosRequired&&!state.data.accounts.some(a=>a.hasAssigned)&&
-      el('a',{class:'small',href:'https://colab.research.google.com/',target:'_blank',rel:'noopener'},
-        icon('external-link',13),' ',t('首次使用请打开 Colab 网页同意服务条款','Open Colab once to accept ToS')),
+      el('a',{
+        class:'small',
+        href:'https://colab.research.google.com/',
+        onclick:e=>{ e.preventDefault(); void openExternalUrl('https://colab.research.google.com/'); },
+      },icon('external-link',13),' ',t('首次使用请打开 Colab 网页同意服务条款','Open Colab once to accept ToS')),
     s.logs?.length>0 && el('details',{class:'sniper-logs',dataset:{detailKey:'sniper-logs'}},
       el('summary',{},t('探测日志','Probe log')+' ('+s.logs.length+')'),
       el('pre',{},s.logs.map(l=>new Date(l.ts).toTimeString().slice(0,8)+'  '+l.message).join('\n'))));
@@ -481,8 +484,10 @@ function runtimeDriveRow(s, p) {
   const mounted=Boolean(s.drive?.mounted || h.driveMounted);
   const pending=state.data.pendingDrive?.find(c=>c.sessionId===s.id);
   const mount=async()=>{
-    if(pending) { driveConsent(pending); return; }
-    const res=await mutate('runtimes/mount-drive',p);
+    if(pending) {
+      await api('runtimes/cancel-drive',p).catch(()=>{});
+    }
+    const res=await mutate('runtimes/mount-drive',{...p,refreshUrl:true});
     if(res?.mounted) toast(t('Google Drive 已挂载至 /content/drive','Google Drive mounted at /content/drive'));
     else if(res?.consentUrl) driveConsent(res);
   };
@@ -494,7 +499,7 @@ function runtimeDriveRow(s, p) {
       btn(t('浏览','Browse'),'folder-open',()=>state.navigate('console',s.id,'/content/drive'),'ghost'));
   }
   if(pending) {
-    const authBtn=btn(t('去授权','Authorize'),'external-link',()=>driveConsent(pending),'blue-btn');
+    const authBtn=btn(t('去授权','Authorize'),'external-link',mount,'blue-btn');
     authBtn.title=t('Colab 按单台实例隔离云盘授权：在此机网页允许一次后约 2 秒自动挂载（本机重启内核免重授）',
       'Colab isolates Drive auth per VM: approve once in browser to auto-mount in ~2s (persists across kernel restarts on this VM)');
     const cancelBtn=iconBtn(t('取消待授权提示','Cancel pending Drive auth'),'x',()=>mutate('runtimes/cancel-drive',p));
@@ -579,7 +584,7 @@ export function runtimeCard(s) {
         btn(t('控制台','Console'),'terminal',()=>state.navigate('console',s.id)),
         btn(t('Colab','Colab'),'globe',async()=>{
           const {url}=await api('runtimes/web-url',p);
-          window.open(url,'_blank','noopener,noreferrer');
+          await openExternalUrl(url);
         }),
         iconBtn(t('重启内核','Restart kernel'),'rotate-cw',async()=>{
           if(await confirmAction(t('重启将清空内存，继续？','Restart and lose kernel memory?'))) await mutate('console/restart-kernel',p);
