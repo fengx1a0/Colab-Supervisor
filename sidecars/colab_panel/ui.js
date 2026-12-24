@@ -84,9 +84,20 @@ export function drawerModeTabs(activeId, items) {
 }
 
 const activeToasts = new Map();
+export function syncToastHost(closingDialog = null) {
+  if (typeof document === 'undefined') return null;
+  const box = document.getElementById('notifications');
+  if (!box) return null;
+  const openDialogs = document.querySelectorAll
+    ? [...document.querySelectorAll('dialog[open]')].filter(d => d !== closingDialog)
+    : [];
+  const host = openDialogs.at(-1) || document.body;
+  if (host && box.parentElement !== host) host.append(box);
+  return box;
+}
 export function toast(text, kind = '', opts = {}) {
   if (typeof document === 'undefined') return;
-  const box = document.getElementById('notifications');
+  const box = syncToastHost();
   if (!box) return;
   const dedupKey = opts?.dedupKey || `${kind}:${text}`;
   const durationMs = Number(opts?.durationMs) > 0
@@ -187,6 +198,7 @@ export function closeDrawer() {
   const list = document.querySelectorAll ? [...document.querySelectorAll('dialog#drawer')] : [];
   if (list.length) {
     for (const d of list) {
+      syncToastHost(d);
       try { if (d.open) d.close(); } catch {}
       d.remove();
     }
@@ -194,6 +206,7 @@ export function closeDrawer() {
   }
   const single = document.getElementById('drawer');
   if (single) {
+    syncToastHost(single);
     try { if (single.open) single.close(); } catch {}
     single.remove();
   }
@@ -217,9 +230,10 @@ export function drawer(title,body,submitLabel,onSubmit) {
     submitLabel && el('div',{class:'drawer-foot actions'},cancel,submit));
   panel.append(form);
   panel.addEventListener('click',e => { if (e.target === panel) panel.close(); });
-  panel.addEventListener('close',()=>panel.remove(),{once:true});
+  panel.addEventListener('close',()=>{ syncToastHost(panel); panel.remove(); },{once:true});
   document.body.append(panel);
   panel.showModal();
+  syncToastHost();
   return panel;
 }
 export function confirmAction(text) {
@@ -228,8 +242,9 @@ export function confirmAction(text) {
       el('h2',{},t('确认操作','Confirm action')),el('p',{},text),
       el('div',{class:'actions'},btn(t('取消','Cancel'),null,()=>dialog.close()),
         btn(t('确认','Confirm'),'check',()=>dialog.close('yes'),'danger')));
-    dialog.onclose = () => { dialog.remove(); resolve(dialog.returnValue === 'yes'); };
+    dialog.onclose = () => { syncToastHost(dialog); dialog.remove(); resolve(dialog.returnValue === 'yes'); };
     document.body.append(dialog);
     dialog.showModal();
+    syncToastHost();
   });
 }

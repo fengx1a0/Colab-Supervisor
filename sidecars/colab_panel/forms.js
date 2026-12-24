@@ -1,4 +1,4 @@
-import {state,t,el,btn,icon,iconBtn,pill,drawer,closeDrawer,drawerModeTabs,field,toggle,toast,api,mutate,refresh,openExternalUrl,copyToClipboard,confirmAction} from './ui.js';
+import {state,t,el,btn,icon,iconBtn,pill,drawer,closeDrawer,drawerModeTabs,field,toggle,toast,syncToastHost,api,mutate,refresh,openExternalUrl,copyToClipboard,confirmAction} from './ui.js';
 
 const active=()=>state.data.accounts.find(a=>a.isActive);
 const section=(title,...children)=>el('section',{class:'form-section stack'},el('h3',{},title),children);
@@ -373,9 +373,10 @@ export function openSpecDetail(initialSpec='G4') {
   renderInspector();
   panel.append(el('div', { class:'spec-dr-shell' }, headBar, switcherBar, bodyHost, footHost));
   panel.addEventListener('click', e => { if (e.target === panel) closeDrawer(); });
-  panel.addEventListener('close', () => panel.remove(), { once:true });
+  panel.addEventListener('close', () => { syncToastHost(panel); panel.remove(); }, { once:true });
   document.body.append(panel);
   panel.showModal();
+  syncToastHost();
   return panel;
 }
 
@@ -707,7 +708,7 @@ export function login() {
 export function driveConsent(challenge) {
   let current={...challenge};
   let openedAt=0;
-  let completing=false;
+  let inflight=null;
   const sess=state.data.sessions?.find(x=>x.id===current.sessionId);
   const acctEmail=current.email || state.data.accounts?.find(a=>a.id===sess?.accountId)?.email || '';
   const acctHint=acctEmail
@@ -715,19 +716,27 @@ export function driveConsent(challenge) {
         t('请确认系统浏览器中选择账号：','Select this Google account in your system browser: '),
         el('strong',{class:'mono'},acctEmail))
     : null;
-  const statusLine=el('div',{class:'drive-watch row'},
-    icon('loader',13),
-    el('span',{},t('点击下方按钮将在系统默认浏览器（Chrome / Safari）打开授权页；点击允许后切回窗口即可自动挂载至 /content/drive',
-      'Opens in your default system browser (Chrome / Safari); after clicking Allow, return here to mount /content/drive')));
+  const defaultGuidance=()=>openedAt
+    ? t('已在系统浏览器打开授权页，点击“允许”后切回本窗口或点下方按钮完成挂载…',
+        'Opened in system browser — click Allow there, then return here or click below…')
+    : t('点击下方按钮将在系统默认浏览器（Chrome / Safari）打开授权页；点击允许后切回窗口即可自动挂载至 /content/drive',
+        'Opens in your default system browser (Chrome / Safari); after clicking Allow, return here to mount /content/drive');
+  const statusText=el('span',{},defaultGuidance());
+  const statusLine=el('div',{class:'drive-watch row'},icon('loader',13),statusText);
+  const setStatus=(msg,isError=false)=>{
+    statusLine.className='drive-watch row'+(isError?' is-error':'');
+    statusLine.replaceChildren(icon(isError?'triangle-alert':'loader',13),statusText);
+    statusText.textContent=msg;
+  };
   const openBtn=btn(t('在系统浏览器打开授权页面','Open consent in system browser'),'external-link',async()=>{
     openedAt=Date.now();
     await openExternalUrl(current.consentUrl);
-    statusLine.lastChild.textContent=t('已在系统浏览器打开授权页，点击“允许”后切回本窗口或点下方按钮完成挂载…',
-      'Opened in system browser — click Allow there, then return here or click below…');
+    setStatus(defaultGuidance(),false);
   },'primary');
   const copyBtn=btn(t('复制授权链接','Copy link'),'copy',async()=>{
     openedAt=Date.now();
     const ok=await copyToClipboard(current.consentUrl);
+    setStatus(defaultGuidance(),false);
     toast(ok?t('已复制授权链接，可粘贴至对应账号的 Chrome 窗口打开','Copied consent link — paste into your Chrome profile'):t('复制失败','Copy failed'),ok?'':'amber');
   },'ghost');
   const refreshBtn=btn(t('刷新链接','New link'),'refresh-cw',async()=>{
@@ -740,6 +749,7 @@ export function driveConsent(challenge) {
     }
     if(next?.consentUrl) {
       current={...current,...next};
+      setStatus(t('已刷新授权链接，请重新点击上方按钮在浏览器允许','Refreshed consent link — click above to approve in browser'),false);
       toast(t('已生成新的授权链接','Generated a fresh consent link'));
     }
   },'ghost');
@@ -752,36 +762,58 @@ export function driveConsent(challenge) {
     el('div',{class:'row drive-sub-actions'},copyBtn,refreshBtn),
     statusLine);
 
-  const tryComplete=async silent=>{
-    if(completing) return false;
-    completing=true;
-    try {
-      await mutate('runtimes/complete-drive',{sessionId:current.sessionId,msgId:current.msgId});
-      toast(t('Google Drive 已挂载至 /content/drive','Google Drive mounted at /content/drive'));
-      return true;
-    } catch(err) {
-      await state.refresh(false,true).catch(()=>{});
-      const updated=state.data.pendingDrive?.find(c=>c.sessionId===current.sessionId);
-      if(updated?.consentUrl) current={...current,...updated};
-      const latest=state.data.sessions?.find(x=>x.id===current.sessionId);
-      if(latest?.drive?.mounted || latest?.hardware?.driveMounted) {
-        toast(t('Google Drive 已挂载至 /content/drive','Google Drive mounted at /content/drive'));
-        return true;
-      }
-      if(!silent) throw err;
-      return false;
-    } finally {
-      completing=false;
-    }
+  const submitLabel=t('我已在浏览器允许，立即挂载','Approved — mount now');
+  let panel=null;
+  const setSubmitBusy=busy=>{
+    const sub=panel?.querySelector?.('button[type="submit"]');
+    if(!sub) return;
+    sub.textContent=busy?t('正在核验并挂载…','Mounting Drive…'):submitLabel;
   };
 
-  const panel=drawer(t('Google Drive 授权','Google Drive Consent'),[card],
-    t('我已在浏览器允许，立即挂载','Approved — mount now'),async()=>await tryComplete(false));
+  const runCompleteOnce=()=>{
+    if(inflight) return inflight;
+    setStatus(t('正在核验浏览器授权并挂载 /content/drive（约 1–3 秒）…','Verifying consent & mounting /content/drive (1–3s)…'),false);
+    setSubmitBusy(true);
+    inflight=(async()=>{
+      try {
+        await mutate('runtimes/complete-drive',{sessionId:current.sessionId,msgId:current.msgId});
+        return {ok:true};
+      } catch(err) {
+        await state.refresh(false,true).catch(()=>{});
+        const updated=state.data.pendingDrive?.find(c=>c.sessionId===current.sessionId);
+        if(updated?.consentUrl) current={...current,...updated};
+        const latest=state.data.sessions?.find(x=>x.id===current.sessionId);
+        if(latest?.drive?.mounted || latest?.hardware?.driveMounted) return {ok:true};
+        return {ok:false,error:err};
+      } finally {
+        inflight=null;
+        setSubmitBusy(false);
+      }
+    })();
+    return inflight;
+  };
+
+  const tryComplete=async silent=>{
+    const outcome=await runCompleteOnce();
+    if(outcome.ok) {
+      toast(t('Google Drive 已挂载至 /content/drive','Google Drive mounted at /content/drive'),'',{dedupKey:'drive-mounted'});
+      return true;
+    }
+    if(!silent) {
+      setStatus(outcome.error?.message || t('尚未检测到授权生效','Drive consent not detected yet'),true);
+      throw outcome.error;
+    }
+    setStatus(defaultGuidance(),false);
+    return false;
+  };
+
+  panel=drawer(t('Google Drive 授权','Google Drive Consent'),[card],
+    submitLabel,async()=>await tryComplete(false));
 
   const onWindowFocus=()=>{
-    if(!openedAt || Date.now()-openedAt<1200 || completing) return;
+    if(!openedAt || Date.now()-openedAt<1200 || inflight) return;
     setTimeout(async()=>{
-      if(!panel.open || completing) return;
+      if(!panel.open || inflight) return;
       const done=await tryComplete(true);
       if(done && panel.open) panel.close();
     },350);

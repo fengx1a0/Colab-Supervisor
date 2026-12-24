@@ -532,6 +532,7 @@ nav { display: flex; height: 39px; align-items: stretch; gap: 16px; }
 .drive-sub-actions { gap: 6px; }
 .drive-sub-actions .btn { flex: 1 1 0; justify-content: center; font-size: 11.5px; padding: 5px 8px; }
 .drive-watch { font-size: 11.5px; color: var(--cb-blue); gap: 7px; flex-wrap: nowrap; align-items: flex-start; line-height: 1.45; }
+.drive-watch.is-error { color: var(--cb-red); font-weight: 560; }
 .drive-watch svg { flex-shrink: 0; margin-top: 2px; }
 .gauge-grid { display: grid; gap: 9px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .gauge strong { font-size: 11px; }
@@ -826,7 +827,8 @@ dialog::backdrop { background: rgba(15, 23, 42, 0.36); backdrop-filter: blur(1px
 .confirm { width: min(350px, 92vw); border-radius: 12px; padding: 16px 18px; }
 .confirm p { margin-block: 10px 14px; color: var(--cb-body); font-size: 12.5px; }
 .confirm .actions { justify-content: flex-end; }
-#notifications { pointer-events: none; position: fixed; z-index: 100; bottom: 14px; left: 50%; transform: translateX(-50%); width: max-content; max-width: 90vw; }
+#notifications { pointer-events: none; position: fixed; z-index: 200; bottom: 14px; left: 50%; transform: translateX(-50%); width: max-content; max-width: 90vw; }
+dialog #notifications { bottom: 58px; }
 .toast { background: #0f172a; color: #f8fafc; border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 8px; padding: 7px 13px; margin-top: 5px; font-size: 12px; font-weight: 560; box-shadow: 0 6px 18px rgba(15, 23, 42, 0.22); }
 .toast.red { background: #be123c; color: #ffffff; }
 .toast.amber { background: #b45309; color: #ffffff; }

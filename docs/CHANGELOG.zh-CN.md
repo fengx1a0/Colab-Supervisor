@@ -8,6 +8,14 @@
 
 ---
 
+## [1.1.9] - 2026-12-24
+
+### 问题修复 (Fixed)
+- **修复浏览器点击“允许”后点确认挂载无响应（`dryrun=false` 凭据提交）**：修复 `mount()` 与 `completeDrive()` 仅使用 `dryrun=true` 校验授权状态的问题（Colab 服务端在浏览器点击允许后，`dryrun=true` 仍返回 `false`，必须调用 `dryrun=false` 才会将 OAuth 凭据正式下发至实例容器并返回 `success: true`）；现在浏览器点完允许后切回窗口或点击「我已在浏览器允许，立即挂载」即可一次提交并挂载 `/content/drive`。
+- **修复抽屉打开时提示消息被遮挡及切回窗口与手动点击的并发竞态**：将 `#notifications` 动态挂载至当前顶层 `<dialog>`（`syncToastHost`，关闭抽屉时无损迁回 `body`），消除 HTML5 Top Layer 遮挡抽屉内复制/报错提示的问题；同时合并窗口 `focus` 自动核验与手动点击按钮的同一个 `inflight` Promise，并实时显示挂载进度与内联错误说明。
+
+---
+
 ## [1.1.8] - 2026-12-24
 
 ### 问题修复 (Fixed)

@@ -8,6 +8,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [1.1.9] - 2026-12-24
+
+### Fixed
+- **Post-Consent Google Drive Credential Commit (`dryrun=false`)**: Fixed `mount()` and `completeDrive()` checking `credentials-propagation` with `dryrun=true` (which stays `success: false` even after clicking **Allow** in Chrome until `dryrun=false` commits the ephemeral OAuth grant into the VM container). Clicking **Approved — mount now** or switching back to the window after browser consent now commits via `dryrun=false` and mounts `/content/drive` on the first pass.
+- **Top-Layer Drawer Toast Visibility & Focus/Click Deduplication**: Reparented `#notifications` into the topmost open modal `<dialog>` (`syncToastHost`) so copy/error/mount toasts are never hidden underneath HTML5 top-layer drawers, and deduplicated `window.focus` auto-completion with manual submit clicks while displaying live inline mount status.
+
+---
+
 ## [1.1.8] - 2026-12-24
 
 ### Fixed

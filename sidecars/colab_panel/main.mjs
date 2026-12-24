@@ -8,6 +8,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Auth } from '../../lib/auth.mjs';
 import { bridgeCall, daemonProcessState, request, runningEndpoint } from '../../lib/bridge-client.mjs';
+import { ColabClient } from '../../lib/colab-client.mjs';
 import { computeLedger, priceFor, REFERENCE_PRICES } from '../../lib/ledger.mjs';
 import { invalidateSecretsCache, markPreScrubbed, registeredSecretCount, scrubObject, secretRevision } from '../../lib/redact.mjs';
 import { dataDir, readJson, updateJson } from '../../lib/storage.mjs';
@@ -398,6 +399,15 @@ async function dispatch(data, signal) {
         }
       }
       throw err;
+    }
+  }
+  if (action === 'runtimes/complete-drive' && params?.sessionId) {
+    const state = readJson('daemon-state.json', {});
+    const sess = (state?.sessions || []).find(s => s?.id === params.sessionId);
+    if (sess?.accountId && sess?.endpoint) {
+      await new ColabClient(new Auth(), sess.accountId, { settings: state?.settings })
+        .propagate(sess.endpoint, false)
+        .catch(() => null);
     }
   }
   const result = await bridgeCall(action, params, signal ? { signal } : {});
