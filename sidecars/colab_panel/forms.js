@@ -662,7 +662,7 @@ export function openCreate(preset) {
   const alloc=allocationFields('create',preset);
   const name=el('input',{placeholder:'GPU 01'}),cwd=el('input',{value:'/content'}),
     packages=el('input',{placeholder:'torch, transformers'}),startup=el('textarea',{placeholder:'!nvidia-smi',rows:2});
-  const drive=switcher(t('自动挂载 Google Drive','Mount Google Drive'),active()?.autoMountDrive!==false),
+  const drive=switcher(t('挂载 Google Drive（新机需授权）','Mount Drive (per-VM auth)'),false),
     env=switcher(t('自动注入密钥库环境变量','Inject vault environment'),true);
   const advanced=el('details',{},el('summary',{},t('启动环境与挂载配置','Startup & mount options')),
     el('div',{class:'stack'},
@@ -707,7 +707,8 @@ export function login() {
 export function driveConsent(challenge) {
   const statusLine=el('div',{class:'drive-watch row'},
     icon('loader',13),
-    el('span',{},t('网页同意后约 2 秒自动完成挂载，后续新卡均静默挂载至 /content/drive','Auto-mounts within ~2s after approval; future VMs mount /content/drive silently')));
+    el('span',{},t('Colab 按单台实例隔离云盘授权：网页点击允许后约 2 秒自动挂载至 /content/drive（本实例重启内核免重授）',
+      'Colab isolates Drive access per VM: mounts at /content/drive within ~2s after approval (persists across kernel restarts on this VM)')));
   const openBtn=btn(t('打开 Google Drive 授权页面','Open Google Drive consent page'),'external-link',()=>{
     window.open(challenge.consentUrl,'_blank','noopener,noreferrer');
     statusLine.lastChild.textContent=t('已打开浏览器，正在自动检测授权完成…','Browser opened — waiting to auto-complete mount…');

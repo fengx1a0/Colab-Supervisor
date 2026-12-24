@@ -8,6 +8,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [1.1.5] - 2026-12-24
+
+### Changed
+- **Per-VM Google Drive Authorization Alignment & Non-Blocking Mount Flow**: Aligned Drive mounting with Google Colab's per-endpoint `dfs_ephemeral` security boundary (which isolates DriveFS tokens per VM container rather than across an entire Google account). Removed the misleading account-level **Auto Drive** switch, defaulted **Mount Drive (per-VM auth)** in the Allocate drawer to opt-in (`false`), added a one-click `×` cancel button (`runtimes/cancel-drive`) on pending Drive consent rows, and updated all sidebar tooltips, drawers, skill docs, and bilingual READMEs.
+
+### Fixed
+- **Zero-Kernel-Blocking Drive Pre-Flight & Consent Polling**: Added lightweight HTTP `dryrun` pre-checks (`credentials-propagation/<endpoint>`) before touching the Jupyter kernel so unauthorized new VMs no longer spawn or block `drive.mount()` on startup, and kept the Python kernel `idle` while polling for browser approval in the background.
+
+---
+
 ## [1.1.4] - 2026-12-24
 
 ### Changed
@@ -71,6 +81,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Remote Jupyter Console, Notebook Runner & Auto-Mounted Google Drive**: Interactive Python / Shell / `%%bash` execution with inline Matplotlib plots, end-to-end `.ipynb` execution, cloud file browser, and silent automatic `/content/drive` mounting after one-time browser consent.
 - **Multi-Account CU Ledger, Local `0600` Secret Vault & Watchdog**: One-click `colab-cli` credential import and multi-account OAuth login, live Compute Unit balance and burn tracking, automatic `HF_TOKEN` / `WANDB_API_KEY` injection, keepalive pulses, 30-minute unattended idle auto-release, and HTTP / HTTPS / SOCKS5 proxy support.
 
+[1.1.5]: https://github.com/fengx1a0/Colab-Supervisor/compare/v1.1.4...v1.1.5
 [1.1.4]: https://github.com/fengx1a0/Colab-Supervisor/compare/v1.1.3...v1.1.4
 [1.1.3]: https://github.com/fengx1a0/Colab-Supervisor/compare/v1.1.2...v1.1.3
 [1.1.2]: https://github.com/fengx1a0/Colab-Supervisor/compare/v1.1.1...v1.1.2

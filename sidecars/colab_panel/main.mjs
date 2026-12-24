@@ -39,7 +39,7 @@ const actions = new Set([
   'accounts/switch', 'accounts/freeze', 'accounts/unfreeze', 'accounts/rename', 'accounts/update',
   'accounts/update-billing', 'accounts/delete',
   'runtimes/create', 'runtimes/probe', 'runtimes/keepalive-toggle', 'runtimes/stop', 'runtimes/stop-all',
-  'runtimes/adopt', 'runtimes/inject-vault', 'runtimes/web-url', 'runtimes/mount-drive', 'runtimes/complete-drive',
+  'runtimes/adopt', 'runtimes/inject-vault', 'runtimes/web-url', 'runtimes/mount-drive', 'runtimes/complete-drive', 'runtimes/cancel-drive',
   'sniper/start', 'sniper/status', 'sniper/stop', 'sniper/dismiss',
   'jobs/submit', 'jobs/list', 'jobs/get', 'jobs/update', 'jobs/logs', 'jobs/ping', 'jobs/cancel', 'jobs/remove',
   'console/exec', 'console/output', 'console/interrupt', 'console/restart-kernel', 'console/shutdown-kernel',

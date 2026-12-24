@@ -1,8 +1,8 @@
 {
   "name": "colab-supervisor",
   "displayName": "Colab Supervisor",
-  "version": "1.1.4",
-  "description": "Google Colab GPU/TPU sidebar plugin for Google Antigravity: allocate flagship GPUs with automatic fallback, monitor & debug training without losing your runtime, auto-mount Google Drive, and track Compute Units.",
+  "version": "1.1.5",
+  "description": "Google Colab GPU/TPU sidebar plugin for Google Antigravity: allocate flagship GPUs with automatic fallback, monitor & debug training without losing your runtime, mount Google Drive in one click, and track Compute Units.",
   "author": "fengx1a0",
   "homepage": "https://github.com/fengx1a0/Colab-Supervisor",
   "repository": "https://github.com/fengx1a0/Colab-Supervisor",

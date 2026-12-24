@@ -43,6 +43,7 @@ node "$HOME/.gemini/config/plugins/colab-supervisor/skills/colab-supervisor/scri
 1. Call `colab_status` and retain the `cursor`. Check the active account, existing sessions (**always reuse an already-online matching session instead of sniping a second one!**), CU balance, hourly burn rate, expiry, and eligible hardware.
 2. If needed, use `colab_account_switch` with `action:"list"`, `action:"switch"` plus `accountId`, or `action:"import_colab_cli"` for an existing CLI login. Add new accounts through the Sidecar panel. Never ask users for OAuth codes or credentials in chat.
 3. Direct users to **Vault & models** (**密钥与模型**) in [Colab Supervisor](sidecar://colab-supervisor/colab_panel/) for `HF_TOKEN`, `WANDB_API_KEY`, and other secrets. Select auto-injection or pass only secret key names in `secretKeys` (`[]` disables injection for that job). Never print or echo secret values.
+4. **Per-VM Google Drive Isolation (`dfs_ephemeral`)**: Google Colab scopes DriveFS grants to each individual VM `endpoint` (grants cannot be shared across different machines even on the same Google account). Prefer `/content` via `uploadPaths` / `downloadPaths` / `colab_files` unless `/content/drive` is needed; when a new VM needs Google Drive, call `colab_mount_drive` (non-blocking — keeps the Python kernel idle while the user clicks Allow once in their browser, then auto-mounts `/content/drive` within ~2s).
 
 ## 3. Default Two-Stage GPU/TPU Allocation & Natural-Language Mapping
 

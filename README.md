@@ -17,7 +17,7 @@
 
 **Colab Supervisor** is an install-and-use **Google Colab sidebar plugin built for Google Antigravity**. Once enabled, open it directly in the right sidebar (`+ → Colab Supervisor`) to allocate cloud GPUs/TPUs, launch and monitor deep learning training jobs, execute interactive Python/Shell commands, and manage Google Drive files without leaving your IDE — or simply ask the Antigravity agent in chat to upload your local code, run training end to end, pull back model weights, and release the instance when finished.
 
-For compute-intensive workloads, the plugin supports Google Colab's full accelerator lineup — led by its **top three flagship GPUs: `NVIDIA H100 (80 GB HBM3)`, `NVIDIA A100 (80 GB High-RAM)`, and `NVIDIA G4 (96 GB Blackwell)`** — with parallel flagship allocation and automatic fallback across `A100 40G`, `TPU v6e-1`, `L4`, `T4`, and `TPU v5e-1`. Combined with live loss curves, in-place error recovery on the same VM, automatic Google Drive mounting, environment secret injection, and idle auto-shutdown, it brings the entire Colab training workflow into your Antigravity workspace.
+For compute-intensive workloads, the plugin supports Google Colab's full accelerator lineup — led by its **top three flagship GPUs: `NVIDIA H100 (80 GB HBM3)`, `NVIDIA A100 (80 GB High-RAM)`, and `NVIDIA G4 (96 GB Blackwell)`** — with parallel flagship allocation and automatic fallback across `A100 40G`, `TPU v6e-1`, `L4`, `T4`, and `TPU v5e-1`. Combined with live loss curves, in-place error recovery on the same VM, one-click Google Drive mounting, environment secret injection, and idle auto-shutdown, it brings the entire Colab training workflow into your Antigravity workspace.
 
 > [!TIP]
 > **Two ways to work right after installation**: click directly inside the **Antigravity right sidebar**, or ask the Agent in chat (e.g., *"Run `train.py` on Colab, pull `/content/checkpoints` back to `./checkpoints` when done, and automatically release the GPU"*).
@@ -88,13 +88,13 @@ Google AI subscriptions include bundled Google Colab Compute Units and hardware 
 
 ---
 
-### 4. Cloud File Manager & Automatic Google Drive Mounting
+### 4. Cloud File Manager & One-Click Google Drive Mounting
 
 - **Visual Cloud File Browser & Transfers**: Browse and manage both `/content` and Google Drive directories right inside the sidebar — jump across folders, upload local source files or datasets, download trained weights and logs, delete remote files, or copy remote paths in one click.
-- **Automatic `/content/drive` Mounting**: After approving Google Drive access once in your browser, every newly allocated Colab runtime automatically mounts Google Drive at `/content/drive` on startup for seamless dataset reading and persistent checkpoint storage.
+- **One-Click `/content/drive` Mounting with Auto-Detection**: Because Google Colab isolates DriveFS credentials per VM container (`dfs_ephemeral`), each runtime authorizes its own Drive session — click **Mount** on the runtime card and approve once in your browser, and the plugin automatically detects approval within ~2 seconds to mount `/content/drive` without blocking the Jupyter kernel (remaining active across kernel restarts for the lifetime of that VM).
 
 <div align="center">
-  <img src="./docs/images/en-07-drive.png" width="320" alt="Cloud File Manager & Auto-Mounted Google Drive">
+  <img src="./docs/images/en-07-drive.png" width="320" alt="Cloud File Manager & Mounted Google Drive">
 </div>
 
 ---

@@ -17,7 +17,7 @@
 
 **Colab Supervisor** 是一款安装在 **Google Antigravity** 右侧边栏即可直接使用的 Google Colab 算力管理与全自动训练插件。启用后无需在 IDE 与浏览器网页之间来回切换：你可以直接在右侧边栏打开可视化面板分配云端 GPU/TPU、创建并监控深度学习训练任务、交互运行远程 Python/Shell 命令以及管理 Google Drive 云盘文件；也可以在聊天框里用一句话交给 Agent 全自动上传本地代码、启动云端训练、拉回模型权重并在完成后释放实例。
 
-插件全面覆盖 Google Colab 各类加速卡，重点支持并发抢占目前**最强的三张旗舰显卡 —— `NVIDIA H100 (80 GB HBM3)`、`NVIDIA A100 (80 GB High-RAM)` 与 `NVIDIA G4 (96 GB Blackwell)`**，并在高峰期满载时支持自动向 `A100 40G`、`TPU v6e-1`、`L4`、`T4`、`TPU v5e-1` 逐档回退。配合实时 Loss 曲线、报错原机调试复跑、Google Drive 自动挂载、模型密钥自动注入与闲置自动关机，在 Antigravity 内提供完整的云端训练工作流。
+插件全面覆盖 Google Colab 各类加速卡，重点支持并发抢占目前**最强的三张旗舰显卡 —— `NVIDIA H100 (80 GB HBM3)`、`NVIDIA A100 (80 GB High-RAM)` 与 `NVIDIA G4 (96 GB Blackwell)`**，并在高峰期满载时支持自动向 `A100 40G`、`TPU v6e-1`、`L4`、`T4`、`TPU v5e-1` 逐档回退。配合实时 Loss 曲线、报错原机调试复跑、Google Drive 一键挂载、模型密钥自动注入与闲置自动关机，在 Antigravity 内提供完整的云端训练工作流。
 
 > [!TIP]
 > **安装后即享两种使用方式**：既可在 Antigravity **右侧边栏面板**全程可视化点选操作，也可直接在聊天框对 Agent 说：*“用 Colab 跑当前项目的 `train.py`，跑完把 `/content/checkpoints` 下载回本地并自动释放实例。”*
@@ -88,13 +88,13 @@ Google AI 会员账号自带对应的 Google Colab 算力与显卡权益。插�
 
 ---
 
-### 4. 云端文件管理与 Google Drive 自动挂载
+### 4. 云端文件管理与 Google Drive 一键挂载
 
 - **可视化云端文件浏览与传输**：在侧边栏直接浏览和管理云端 `/content` 工作目录与 Google Drive 云盘目录，支持多级文件夹跳转、上传本地源码或数据集、下载训练好的权重与日志、删除云端文件以及一键复制远端路径。
-- **Google Drive 开机自动挂载**：首次在浏览器确认一次授权后，后续所有新分配的 Colab 算力实例开机都会自动将 Google Drive 挂载到 `/content/drive`，方便跨实例读取大型数据集和持久化保存 Checkpoint。
+- **Google Drive 一键挂载与授权自动检测**：Google Colab 官方按单台虚拟机容器隔离云盘临时凭据（`dfs_ephemeral`），每台新实例独立授权云盘访问；在实例卡片点击「挂载」并在浏览器点一次允许后，插件后台约 2 秒自动检测生效并挂载至 `/content/drive`（等待授权期间不阻塞 Jupyter 内核，且该实例存活期内重启内核会自动静默重挂）。
 
 <div align="center">
-  <img src="./images/zh-07-drive.png" width="320" alt="云端文件管理与自动挂载的 Google Drive">
+  <img src="./images/zh-07-drive.png" width="320" alt="云端文件管理与已挂载的 Google Drive">
 </div>
 
 ---

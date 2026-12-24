@@ -137,8 +137,7 @@ function accountCard(a) {
       atVmCap&&pill(t('并行 '+assignedCount+' 台','Active · '+assignedCount+' VMs'),'blue')),
     el('details',{class:'eligible',dataset:{detailKey:'eligible:'+a.id}},el('summary',{},t('可用 GPU','Eligible GPUs')+' ('+gpu.length+') · TPU ('+tpu.length+')'),
       row([...gpu,...tpu].map(x=>pill(x,'blue')))),
-    row(toggle(t('冻结','Freeze'),a.frozen,frozen=>update({frozen})),
-      toggle(t('自动挂 Drive','Auto Drive'),a.autoMountDrive!==false,autoMountDrive=>update({autoMountDrive}))),
+    row(toggle(t('冻结','Freeze'),a.frozen,frozen=>update({frozen}))),
     between(btn(t('账本与别名','Ledger & alias'),'calendar-clock',()=>editAccount(a),'ghost'),
       iconBtn(t('删除账号','Delete account'),'trash-2',async()=>{
         if(await confirmAction(t('从本机移除账号 ','Remove local account ')+a.email+'?')) await mutate('accounts/delete',{accountId:a.id});
@@ -496,15 +495,16 @@ function runtimeDriveRow(s, p) {
   }
   if(pending) {
     const authBtn=btn(t('去授权','Authorize'),'external-link',()=>driveConsent(pending),'blue-btn');
-    authBtn.title=t('在浏览器允许一次后约 2 秒自动完成挂载，后续新卡自动静默挂载','Approve once in browser; mounts automatically within ~2s');
+    authBtn.title=t('Colab 按单台实例隔离云盘授权：在此机网页允许一次后约 2 秒自动挂载（本机重启内核免重授）',
+      'Colab isolates Drive auth per VM: approve once in browser to auto-mount in ~2s (persists across kernel restarts on this VM)');
+    const cancelBtn=iconBtn(t('取消待授权提示','Cancel pending Drive auth'),'x',()=>mutate('runtimes/cancel-drive',p));
     return el('div',{class:'runtime-drive pending between'},
-      row(icon('cloud-cog',13),el('strong',{},t('Drive 待网页授权','Drive awaiting auth'))),
-      authBtn);
+      row(icon('cloud-cog',13),el('strong',{},t('Drive 待此机授权','Drive awaiting VM auth'))),
+      el('div',{class:'row drive-actions'},authBtn,cancelBtn));
   }
   const mountBtn=btn(t('挂载','Mount'),'plug-zap',mount,'blue-btn');
-  mountBtn.title=s.drive?.needsAuth
-    ? t('挂载至 /content/drive（授权一次后新卡全自动静默挂载）','Mount /content/drive (authorize once for silent auto-mount)')
-    : t('一键挂载 Google Drive 至 /content/drive','Mount Google Drive at /content/drive');
+  mountBtn.title=t('挂载 Google Drive 至 /content/drive（Colab 按单台实例隔离授权，每台新实例首次挂载需网页确认一次）',
+    'Mount Google Drive at /content/drive (Colab isolates Drive auth per VM; each new VM requires one browser approval)');
   return el('div',{class:'runtime-drive unmounted between'},
     row(icon('cloud',13),el('span',{class:'muted'},t('Drive 未挂载','Drive unmounted'))),
     mountBtn);
