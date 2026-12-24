@@ -10,6 +10,7 @@ const help = `Usage: colab-ctl [--data-dir path] <command> [arguments] [--option
   overview [--local-only]                 accounts [list|switch|freeze|unfreeze|rename|update-billing|delete] [id]
   import-cli-auth [--alias name]          acquire [accelerator] [--account-id id] [--high-mem]
   adopt endpoint [--account-id id] [--name name]
+  keepalive [session-id] [--pin-keep-alive|--no-pin-keep-alive] [--hold-minutes n]
   sniper start|stop|status                stop [session-id] | stop-all [--no-force]
   exec 'code' | --file-path file.py | --bash 'cmd'
   notebook file.ipynb [out.ipynb]         install [packages...] [--requirements-path file]
@@ -23,13 +24,13 @@ or --input-file path (use - for stdin) for structured options. Output is JSON.`;
 
 const switches = new Set([
   'localOnly', 'refresh', 'peek', 'sniper', 'includeVerbose', 'autoClaim', 'autoStop', 'stopOnFailure', 'stopRuntime', 'autoCreate',
-  'mountDrive', 'keepAlive', 'highMem', 'savePlots', 'multiAccountRace', 'includeTpu', 'raceTopTier',
+  'mountDrive', 'keepAlive', 'pinKeepAlive', 'enabled', 'highMem', 'savePlots', 'multiAccountRace', 'includeTpu', 'raceTopTier',
   'downloadOnFailure', 'reuse', 'autoMountDrive', 'frozen', 'force',
 ]);
 const numbers = new Set([
   'timeoutMs', 'timeoutSec', 'waitSec', 'maxWaitSec', 'stallSec', 'pollIntervalSec',
   'perSpecWaitSec', 'fallbackStepWaitSec', 'topTierMinutes', 'fallbackStepMinutes', 'maxWaitMinutes',
-  'staggerMs', 'singleSpecWorkers', 'minVramGb', 'estimatedMinutes', 'monthlyGrantCu', 'billingDay',
+  'staggerMs', 'singleSpecWorkers', 'minVramGb', 'estimatedMinutes', 'holdMinutes', 'monthlyGrantCu', 'billingDay',
 ]);
 const lists = new Set(['specs', 'secretKeys', 'packages']);
 const structured = new Set(['uploadPaths', 'downloadPaths', 'customBatches', 'args']);
@@ -96,6 +97,12 @@ function route(command, p, words) {
     case 'import-cli-auth': return 'accounts/import-colab-cli';
     case 'acquire': field('accelerator'); return 'runtimes/create';
     case 'adopt': field('endpoint'); return 'runtimes/adopt';
+    case 'keepalive':
+      field('sessionId');
+      if (p.pinKeepAlive === undefined && p.holdMinutes === undefined && p.enabled === undefined && p.keepAlive === undefined) {
+        p.pinKeepAlive = true;
+      }
+      return 'runtimes/keepalive-toggle';
     case 'sniper': return 'sniper/' + sub(['start', 'stop', 'status'], 'status');
     case 'stop': case 'web-url': field('sessionId'); return 'runtimes/' + command;
     case 'stop-all': return 'runtimes/stop-all';

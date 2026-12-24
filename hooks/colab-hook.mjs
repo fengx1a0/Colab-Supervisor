@@ -99,9 +99,10 @@ async function hook(input) {
     return {decision:'continue', reason:message + ' before stopping.'};
   }
 
-  // Stop-hook guardrail: ONLY remind to release a runtime AFTER a training job on it has COMPLETED.
-  // Never prompt to release a newly acquired runtime or one retained after failure/cancel for debugging & code fixes!
-  const completedIdle = stop ? idleSessions.filter(s => s.lastJobStatus === 'completed') : [];
+  // Stop-hook guardrail: ONLY remind to release a runtime AFTER a training job on it has COMPLETED
+  // and the user has NOT pinned keepalive on that runtime!
+  // Never prompt to release a newly acquired runtime, a pinned keepalive runtime, or one retained after failure/cancel for debugging!
+  const completedIdle = stop ? idleSessions.filter(s => s.lastJobStatus === 'completed' && !s.pinKeepAlive) : [];
   if (completedIdle.length > 0) {
     const sig = completedIdle.map(s => `${s.id}:${s.lastActivityAt || 0}`).sort().join('|');
     const prev = readJson('stop-idle-reminder.json', null);

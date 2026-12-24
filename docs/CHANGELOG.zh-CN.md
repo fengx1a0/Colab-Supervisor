@@ -8,6 +8,16 @@
 
 ---
 
+## [1.2.0] - 2026-12-25
+
+### 新增功能 (Added)
+- **单实例独立「持续保活」锁定（支持永久或按分钟定时豁免）**：在侧边栏实例卡片、抢卡建机抽屉、提交训练任务抽屉、`colab_kernel(action: "keepalive")`、`colab_job_run` / `colab_sniper_start` / `colab_runtime_create`（`pinKeepAlive: true`、可选 `holdMinutes`）及 `colab-ctl keepalive` 中新增单机锁定保活能力。开启后仅针对该台实例持续发送保活脉冲并豁免全局无任务自动销毁（同时自动豁免默认 `autoStop` 与 Stop Hook 关机提醒），不再需要修改全局设置影响其他实例的防空烧保护。
+
+### 优化与变更 (Changed)
+- **全局无任务自动销毁默认值调整为 `1 小时`（`60 分钟`）**：将未锁定保活实例的默认无任务保活与闲置自动释放阈值从 30 分钟调整为 **1 小时（`60 分钟`）**（`keepAliveHours: 1`、`idleWarnMinutes: 45`、`idleAutoStopMinutes: 60`）。
+
+---
+
 ## [1.1.9] - 2026-12-24
 
 ### 问题修复 (Fixed)

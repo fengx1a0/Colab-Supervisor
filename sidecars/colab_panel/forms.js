@@ -664,13 +664,15 @@ export function openCreate(preset) {
   const name=el('input',{placeholder:'GPU 01'}),cwd=el('input',{value:'/content'}),
     packages=el('input',{placeholder:'torch, transformers'}),startup=el('textarea',{placeholder:'!nvidia-smi',rows:2});
   const drive=switcher(t('挂载 Google Drive（新机需授权）','Mount Drive (per-VM auth)'),false),
-    env=switcher(t('自动注入密钥库环境变量','Inject vault environment'),true);
+    env=switcher(t('自动注入密钥库环境变量','Inject vault environment'),true),
+    pin=switcher(t('锁定持续保活（豁免 1h 闲置自动销毁）','Pin keepalive (exempt from 1h idle stop)'),false);
   const advanced=el('details',{},el('summary',{},t('启动环境与挂载配置','Startup & mount options')),
     el('div',{class:'stack'},
       columns(field(t('实例名称','Session name'),name),field(t('工作目录','Working directory'),cwd)),
       field(t('预装依赖 (uv)','Install packages (uv)'),packages),
       field(t('启动命令 · Python / !shell','Startup · Python / !shell'),startup),
-      columns(drive.node,env.node)));
+      columns(drive.node,env.node),
+      pin.node));
   drawer(t('抢卡 / 新建','Allocate compute'),[modeBar,alloc.node,advanced],t('确认分配','Confirm allocation'),async()=>{
     const {mode,...config}=alloc.read();
     if(!active() && !config.multiAccountRace) throw Error(t('请先登录并选择账号','Sign in and select an account first'));
@@ -678,7 +680,9 @@ export function openCreate(preset) {
     if(!await confirmAction(t('即将启动计费实例：','Start billed compute: ')+config.specs.map(specLabel).join(' → ')+
       ' · '+rate(spec,config.highMem).toFixed(2)+' CU/hr?')) return false;
     const options={...config,name:name.value,cwd:cwd.value,packages:packages.value.split(',').map(s=>s.trim()).filter(Boolean),
-      startupCode:startup.value,mountDrive:drive.input.checked,...(!env.input.checked?{secretKeys:[]}:{})};
+      startupCode:startup.value,mountDrive:drive.input.checked,
+      ...(pin.input.checked?{pinKeepAlive:true}:{}),
+      ...(!env.input.checked?{secretKeys:[]}:{})};
     if(mode==='now') await mutate('runtimes/create',{...options,accelerator:spec});
     else await mutate('sniper/start',{...options,mode,autoClaim:true});
     state.navigate('pool');
@@ -886,8 +890,8 @@ export function settings() {
     sound=switcher(t('成功提示音','Success chime'),s.notifySound??false);
   sound.input.name='notifySound';
   const keep=switcher(t('默认开启保活','Keep alive by default'),s.keepAlive??true),
-    period=number(s.keepAliveSec??240,60,300),kaMin=number(Math.round((s.keepAliveHours??0.5)*60),0),
-    warn=number(s.idleWarnMinutes??15),stop=number(s.idleAutoStopMinutes??30),
+    period=number(s.keepAliveSec??240,60,300),kaMin=number(Math.round((s.keepAliveHours??1)*60),0),
+    warn=number(s.idleWarnMinutes??45),stop=number(s.idleAutoStopMinutes??60),
     cap=number(s.maxJobMinutes??0),low=number(s.lowBalanceCu??10),history=number(s.historyLimit??50,1,50);
   const proxy=select(s.proxyMode||'auto',{auto:t('自动检测','Auto'),custom:t('自定义 HTTP / HTTPS / SOCKS5','Custom HTTP / HTTPS / SOCKS5'),direct:t('直连','Direct')});
   const url=el('input',{type:'password',autocomplete:'off',value:s.customProxyUrl||'',placeholder:'socks5://127.0.0.1:1080'});
@@ -904,7 +908,7 @@ export function settings() {
       field(t('保活脉冲 (秒)','Pulse (sec)'),period),field(t('无任务保活 (分钟)','Max idle keepalive (min)'),kaMin),
       field(t('闲置预警 (分钟)','Idle warning (min)'),warn),field(t('自动释放 (分钟)','Auto-release (min)'),stop)),
       columns(field(t('单任务熔断 (分钟)','Max job time (min)'),cap),field(t('低余额预警 (CU)','Low balance (CU)'),low)),
-      el('small',{class:'muted'},t('无操作满 30m 自动释放防空烧；填 0 可关闭对应时限','30m idle auto-release prevents burn; 0 disables a limit'))),
+      el('small',{class:'muted'},t('默认无任务满 60m (1h) 自动销毁防空烧；单台实例可独立开启「持续保活」豁免；填 0 可关闭全局时限','Default 60m (1h) idle auto-release prevents burn; individual VMs can pin keepalive; 0 disables global limit'))),
     a&&el('details',{},el('summary',{},t('发放计划 · ','Billing · ')+a.email),g.node),
     section(t('代理与历史','Proxy & history'),
       columns(field(t('网络代理','Network proxy'),proxy),field(t('终端历史上限','Console history'),history)),

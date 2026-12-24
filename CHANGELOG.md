@@ -8,6 +8,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [1.2.0] - 2026-12-25
+
+### Added
+- **Per-VM Persistent Keepalive Pinning (`pinKeepAlive` / `holdMinutes`)**: Added per-instance persistent keepalive pinning across the runtime card toggle, Allocate / Submit Job drawers, `colab_kernel(action: "keepalive")`, `colab_job_run`, `colab_sniper_start`, `colab_runtime_create`, and `colab-ctl keepalive`. Pinned runtimes keep sending 4-minute pulses and are exempt from global idle auto-release (indefinitely or for `holdMinutes` minutes), without disabling idle protection for other VMs or triggering Stop-hook shutdown prompts.
+
+### Changed
+- **1-Hour Global Unattended Auto-Release Default**: Updated default unattended idle keepalive and auto-release from 30 minutes to **1 hour (`60 minutes`)** (`keepAliveHours: 1`, `idleWarnMinutes: 45`, `idleAutoStopMinutes: 60`).
+
+---
+
 ## [1.1.9] - 2026-12-24
 
 ### Fixed

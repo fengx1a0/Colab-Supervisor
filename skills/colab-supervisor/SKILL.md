@@ -59,7 +59,7 @@ Prefer a single `colab_job_run` over a long-running console cell. Always pass `s
   - *"调用 colab 训练，最优显卡等待时间 1 个小时，回退显卡类别等待时间 30 分钟"* → `sniperMode: "fallback"`, `topTierMinutes: 60`, `fallbackStepMinutes: 30`, `tpuPolicy: "auto"`, `autoStop: true` (do **not** hardcode `maxWaitMinutes: 65`; leaving `maxWaitMinutes` unset automatically computes `60 + N * 30` min).
   - *"必须只抢 A100 80G，最多等 45 分钟"* → `sniperMode: "strict"`, `specs: ["A100_80G"]`, `topTierMinutes: 45`, `autoStop: true`.
   - *"把 TPU 也放进抢卡队列"* / *"不要 TPU"* → `includeTpu: true` (`tpuPolicy: "include"`) / `includeTpu: false` (`tpuPolicy: "exclude"`).
-  - *"训练成功后也先不要释放实例"* → `autoStop: false`.
+  - *"训练成功后也先不要释放实例"* / *"帮我把这台卡一直保活不要自动销毁"* → pass `autoStop: false, pinKeepAlive: true` on `colab_job_run` / `colab_sniper_start` / `colab_runtime_create`, OR on an already-online VM call `colab_kernel({ action: "keepalive", sessionId, pinKeepAlive: true })` (if the user asks to keep it alive for a specific duration like *"保活 4 小时"*, pass `pinKeepAlive: true, holdMinutes: 240`). Never mutate global `settings.json` just to keep one VM alive!
 
 Example `colab_job_run` payload (adjust absolute local paths to the project; omit `reuse: false` so acquired runtimes are reused on debug retries):
 
@@ -89,14 +89,15 @@ Use `scriptPath` and `args` instead of `command` for a single local script. Incl
    - If `job_failed` arrives: inspect `colab_job_status`, note the retained `sessionId`, **keep the VM alive**, debug/fix code or packages in place, and re-run `colab_job_run` with that `sessionId`!
    - If `job_completed` arrives: inspect `colab_job_status` for artifacts and `stopResult.verifiedClean`.
 
-## 5. Post-Completion Instance Release & 30-Minute Safety Net
+## 5. Post-Completion Instance Release, Per-VM Pinned Keepalive & 1-Hour Safety Net
 
-1. **Release ONLY After Training Truly Completes**:
+1. **Release ONLY After Training Truly Completes (Unless User Asked to Keep / Pin Alive)**:
    - Default to `autoStop: true` (releases automatically **only on `exitCode === 0` success**; if multi-stage training/evaluation runs sequentially across multiple jobs, set `autoStop: false` on intermediate stages and `autoStop: true` on the final stage, or call `colab_runtime_stop` right after the final stage succeeds).
-   - Once the overall training task **has genuinely completed** (and there are no remaining training/eval tasks in the workflow, unless the user explicitly asked not to release the instance) — or if the user explicitly cancels/abandons the entire training task — **you (the Agent) MUST verify runtime release**:
+   - **Per-VM Pinned Keepalive (`pinKeepAlive` / `holdMinutes`)**: Whenever the user asks to keep a runtime alive without tasks (e.g., *"无任务帮我保活不要销毁"*, *"跑完先别释放给我留着"*, or *"帮我保活 6 小时"*), lock keepalive on **that single VM** via `colab_kernel({ action: "keepalive", sessionId, pinKeepAlive: true, holdMinutes?: N })` (or `autoStop: false, pinKeepAlive: true` on `colab_job_run` / `colab_sniper_start` / `colab_runtime_create`). Pinned VMs continue 4-minute pulses and are **exempt** from the global 1-hour idle auto-release without weakening safety on other VMs.
+   - Once the overall training task **has genuinely completed** (and there are no remaining training/eval tasks in the workflow, and the user did **not** ask to retain/pin the instance) — or if the user explicitly cancels/abandons the entire training task — **you (the Agent) MUST verify runtime release**:
      - Confirm `stopResult.verifiedClean === true` (or call `colab_runtime_stop` for `sessionId`), then call `colab_status(force: true)` to verify **`0` remaining task assignments**, **empty `watchdogStatus.orphans`**, and **`0.00 CU/hr` burn rate**.
      - Once all Colab work is done and `0.00 CU/hr` is verified, stop the background bridge daemon via `node "$CTL" daemon-stop`.
-2. **30-Minute Unattended Safety Net (`无任何操作满 30 分钟自动兜底释放`)**:
-   - Every interactive debug action (`colab_exec`, `colab_install`, `colab_files`, `colab_notebook_run`) and active job automatically refreshes `lastActivityAt`, so active debugging/code-fixing never triggers idle shutdown.
-   - If a session sits **completely untouched with zero active jobs and zero debug operations for 30 continuous minutes**, built-in defaults (`keepAliveHours: 0.5`, `idleWarnMinutes: 15`, `idleAutoStopMinutes: 30`) stop keepalive and execute `stopAndVerify` to prevent forgotten billing.
+2. **1-Hour (60-Minute) Unattended Safety Net (`默认无任何操作满 1 小时自动兜底销毁`)**:
+   - Every interactive debug action (`colab_exec`, `colab_install`, `colab_files`, `colab_notebook_run`) and active job automatically refreshes `lastActivityAt`, so active jobs and debugging **never** trigger idle shutdown.
+   - If an **unpinned** session sits **completely untouched with zero active jobs and zero debug operations for 60 continuous minutes (1 hour)**, built-in defaults (`keepAliveHours: 1`, `idleWarnMinutes: 45`, `idleAutoStopMinutes: 60`) stop keepalive and execute `stopAndVerify` to prevent forgotten billing.
    - Never run account-wide `colab_runtime_stop(all: true)` on unrelated workloads without explicit user authorization.

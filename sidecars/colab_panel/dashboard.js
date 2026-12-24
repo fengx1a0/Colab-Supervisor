@@ -553,6 +553,25 @@ export function runtimeCard(s) {
     :s.kernelState==='starting'?t('启动中','Starting')
     :t('空闲','Idle');
   const stateKind=s.kernelState==='busy'?'amber':hasJob?'green':s.kernelState==='starting'?'amber':'blue';
+  const isPinned=Boolean(s.pinKeepAlive && (!(Number(s.pinUntil)>0) || n<Number(s.pinUntil)));
+  const autoStopMins=Number(state.data.settings?.idleAutoStopMinutes)||0;
+  const autoStopLbl=autoStopMins>=60 && autoStopMins%60===0 ? (autoStopMins/60)+'h' : autoStopMins+'m';
+  const pinRemain=isPinned && Number(s.pinUntil)>n ? clock(Number(s.pinUntil)-n) : '';
+  const keepToggle=autoStopMins>0
+    ? toggle(
+        isPinned
+          ? (pinRemain
+              ? t(`已锁保活 · 剩 ${pinRemain}`,`Pinned · ${pinRemain} left`)
+              : t('已锁定持续保活 · 免闲置销毁','Pinned keepalive · no idle stop'))
+          : t(`持续保活（默认闲置 ${autoStopLbl} 销毁）`,`Pin keepalive (${autoStopLbl} idle stop)`),
+        isPinned,
+        pinned=>mutate('runtimes/keepalive-toggle',{...p,pinKeepAlive:pinned,keepAlive:true}),
+      )
+    : toggle(
+        keepMins+'m '+t('保活','Keepalive')+(s.lastCheckAt?' · '+Math.floor((n-s.lastCheckAt)/1000)+'s ✓':''),
+        s.keepAlive,
+        enabled=>mutate('runtimes/keepalive-toggle',{...p,enabled,...(enabled?{}:{pinKeepAlive:false})}),
+      );
   return el('article',{class:'card runtime'},
     el('div',{class:'runtime-strip between '+(busy?'green':'blue')},
       row(el('span',{class:'dot'}),busy?t('在用','In use'):t('待用','Ready')),
@@ -574,9 +593,7 @@ export function runtimeCard(s) {
         el('span',{class:'muted small',title:fullLocalStamp(s.createdAt)},
           t('开机 ','Started ')+localStamp(s.createdAt)+' · '+t('已跑 ','Up ')+clock(n-s.createdAt)+' · '+t('空闲 ','Idle ')+clock(busy?0:n-s.lastActivityAt)),
         note(diskText)),
-      between(toggle(keepMins+'m '+t('保活','Keepalive')+(s.lastCheckAt?' · '+Math.floor((n-s.lastCheckAt)/1000)+'s ✓':''),
-        s.keepAlive,enabled=>mutate('runtimes/keepalive-toggle',{...p,enabled})),
-        pill(stateLabel,stateKind)),
+      between(keepToggle,pill(stateLabel,stateKind)),
       runtimeDriveRow(s,p),
       s.idleWarning&&pill(t('闲置消耗中','Idle burn'),'amber'),s.watchdogError&&note(s.watchdogError),
       el('div',{class:'actions runtime-actions'},

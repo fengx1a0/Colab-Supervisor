@@ -491,10 +491,22 @@ export function openTraining(preset) {
   const packages = input('torch, transformers, accelerate', isJobObj ? (spec.packages || []).join(', ') : '');
   const requirements = input(join(baseDir(), 'requirements.txt'), isJobObj ? (spec.requirementsPath || '') : '');
   const estimate = el('input', { type: 'number', min: 1, placeholder: '60', value: isJobObj ? (presetJob?.estimatedMinutes || '') : '' });
+  const initTargetSess = target.value ? session(target.value) : null;
+  const initPinned = Boolean(initTargetSess?.pinKeepAlive && (!(Number(initTargetSess.pinUntil) > 0) || Date.now() < Number(initTargetSess.pinUntil)));
+  let pinKeep;
   const autoStop = toggle(
     t('执行成功 (exit 0) 后自动释放实例', 'Auto-release VM on clean exit (0)'),
-    presetJob?.autoStop ?? true,
-    () => {},
+    presetJob?.autoStop ?? !initPinned,
+    val => {
+      if (val && pinKeep) pinKeep.querySelector('input').checked = false;
+    },
+  );
+  pinKeep = toggle(
+    t('跑完后锁定持续保活（豁免 1h 闲置自动销毁）', 'Pin keepalive after run (exempt from 1h idle stop)'),
+    initPinned,
+    val => {
+      if (val) autoStop.querySelector('input').checked = false;
+    },
   );
   const onFailure = toggle(
     t('非 0 退出时仍尝试回传已生成产物', 'Pull partial artifacts on non-zero exit'),
@@ -574,7 +586,8 @@ export function openTraining(preset) {
     allocationBox,
     box('wb-entry-group stack', entryHeader, command, script),
     syncDetails,
-    autoStop);
+    autoStop,
+    pinKeep);
 
   drawer(t('提交后台训练任务', 'Submit training job'),
     form, t('提交运行', 'Run job'), async () => {
@@ -601,6 +614,7 @@ export function openTraining(preset) {
         uploadPaths: uploads.read(),
         downloadPaths: downloads.read(),
         autoStop: checked(autoStop),
+        ...(checked(pinKeep) ? { pinKeepAlive: true } : {}),
         stopOnFailure: false,
         downloadOnFailure: checked(onFailure),
       };
@@ -1665,7 +1679,10 @@ function liveWorkflowCard(group) {
     else footerNoteText = t(`${keepMins}m 保活正常`, `${keepMins}m keepalive OK`);
   } else if (live) {
     const idleStr = formatIdleMinutes(now - (live.lastActivityAt || live.createdAt || now));
-    footerNoteText = t(`实例在线 · 空闲 ${idleStr}`, `Instance online · Idle ${idleStr}`);
+    const isPinned = Boolean(live.pinKeepAlive && (!(Number(live.pinUntil) > 0) || now < Number(live.pinUntil)));
+    footerNoteText = isPinned
+      ? t(`实例在线 · 已锁保活 · 空闲 ${idleStr}`, `Instance online · Pinned · Idle ${idleStr}`)
+      : t(`实例在线 · 空闲 ${idleStr}`, `Instance online · Idle ${idleStr}`);
   } else {
     footerNoteText = '';
   }
