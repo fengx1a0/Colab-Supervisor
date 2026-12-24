@@ -440,7 +440,7 @@ export function allocationFields(context='create',preset) {
   const initStepMin=q.fallbackStepMinutes??(q.fallbackStepWaitSec?+(q.fallbackStepWaitSec/60).toFixed(2):10);
   const topMin=number(initTopMin,0.01,null,'any'),stepMin=number(initStepMin,0.01,null,'any'),
     poll=number(q.pollIntervalSec??0.5,0.25,300,0.05),
-    workers=number(q.singleSpecWorkers??2,1,4,1),min=number(q.minVramGb??0,0,1024,0.5);
+    workers=number(q.singleSpecWorkers??2,1,8,1),min=number(q.minVramGb??0,0,1024,0.5);
   const race=switcher(t('多账号并发抢卡','Race across accounts'),!!q.multiAccountRace);
   const topLabel=el('span',{},t('阶段 1 并发时长 (分钟)','Stage 1 race (min)'));
   const stepField=field(t('阶段 2 单档时长 (分钟)','Fallback tier (min)'),stepMin);
@@ -453,7 +453,7 @@ export function allocationFields(context='create',preset) {
     el('div',{class:'stack'},
       chainBlock,
       columns(field(t('探测步调 (s)','Probe cadence (s)'),poll),
-        field(t('单卡并发路数','Workers / spec'),workers)),
+        field(t('每卡并发路数 (1–8)','Workers / card (1–8)'),workers)),
       columns(field(t('最低显存 (GB)','Min VRAM (GB)'),min),
         el('div',{class:'row',style:{alignSelf:'end',paddingBottom:'6px'}},hm.node,hint))));
 

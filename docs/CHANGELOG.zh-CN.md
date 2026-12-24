@@ -8,6 +8,16 @@
 
 ---
 
+## [1.1.7] - 2026-12-24
+
+### 优化与变更 (Changed)
+- **每卡并发探测路数上限放宽至 `1–8` 路**：解除原先硬编码的 `4` 路上限，在抢卡抽屉、全局设置、CLI 与 MCP 工具中统一支持 **`1–8` 路/卡**（Colab 服务端对单次 `POST /tun/m/assign` 排队保持约 30–35 秒，单卡 5–8 路平均发包率仅 `0.15–0.25 req/s`，并继续由 AIMD `HTTP 429` 自适应退避兜底）。
+
+### 问题修复 (Fixed)
+- **修复多张旗舰卡并发阶段忽略每卡并发路数（仅跑 `1 路/卡`）的问题**：修复 `buildStageLanes` 在 `concurrent_top_tier` 多卡并发阶段未乘算 `singleSpecWorkers`（导致选 2 张卡设 4 路实际只跑 `2/2` 即每卡 1 线程）以及单卡第 `2..N` 路被 `hedged` 延迟锁定的问题；现在每张并发候选卡均按设定的每卡路数轮询交错发射（如 `2 卡 × 4 路 = 8/8 并发`、`1 卡 × 5 路 = 5/5 并发`），同时完整保留多路同中自动退多余卡、同号 `HTTP 412` 3.5 秒建连防撞、单卡 `400` 降维续抢与 `CPU` 单路保护。
+
+---
+
 ## [1.1.6] - 2026-12-24
 
 ### 问题修复 (Fixed)
@@ -91,6 +101,7 @@
 - **远程交互终端、Notebook 执行与 Google Drive 自动挂载**：侧边栏直连云端 Jupyter 内核运行 Python / Shell / `%%bash` 并内联渲染 Matplotlib 图表，支持本地 `.ipynb` 云端执行、可视化云端文件浏览传输，以及一次授权后新实例全自动挂载 `/content/drive`。
 - **多账号 CU 账本、本机 `0600` 密钥库与防空烧看门狗**：支持一键导入 `colab-cli` 登录态与多账号 OAuth 登录、实时算力余额与消耗速率统计、`HF_TOKEN` / `WANDB_API_KEY` 自动注入、定时保活脉冲、无操作满 30 分钟自动关机防空烧，以及 HTTP / HTTPS / SOCKS5 代理配置与测速。
 
+[1.1.7]: https://github.com/fengx1a0/Colab-Supervisor/compare/v1.1.6...v1.1.7
 [1.1.6]: https://github.com/fengx1a0/Colab-Supervisor/compare/v1.1.5...v1.1.6
 [1.1.5]: https://github.com/fengx1a0/Colab-Supervisor/compare/v1.1.4...v1.1.5
 [1.1.4]: https://github.com/fengx1a0/Colab-Supervisor/compare/v1.1.3...v1.1.4

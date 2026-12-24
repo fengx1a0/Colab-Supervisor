@@ -8,6 +8,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [1.1.7] - 2026-12-24
+
+### Changed
+- **Expanded Per-Card Concurrency Cap (`1–8` Workers / Card)**: Raised the artificial `4`-worker ceiling on `singleSpecWorkers` (`Workers / card`) to **`8`** across the Allocate drawer, Settings, CLI, and MCP schema (Google Colab holds `/tun/m/assign` requests for ~30–35s on the server, so 5–8 workers per card stay well below rate limits while AIMD `HTTP 429` backoff remains active).
+
+### Fixed
+- **Full Per-Card Worker Fan-Out in Multi-Card Concurrent Racing**: Fixed `buildStageLanes(..., 'concurrent_top_tier')` ignoring `singleSpecWorkers` and launching only 1 worker per card (`2/2` on 2 cards) — every concurrent flagship card now launches its full configured `singleSpecWorkers` lanes interleaved round-robin (e.g., `2 cards × 4 workers = 8/8 lanes`, `1 card × 5 workers = 5/5 lanes`) without startup `hedged` throttling, while preserving simultaneous double-win cleanup, sibling `HTTP 412` 3.5s reconcile deferral, per-card `HTTP 400` entitlement drop, and `CPU` 1-worker protection.
+
+---
+
 ## [1.1.6] - 2026-12-24
 
 ### Fixed
@@ -91,6 +101,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Remote Jupyter Console, Notebook Runner & Auto-Mounted Google Drive**: Interactive Python / Shell / `%%bash` execution with inline Matplotlib plots, end-to-end `.ipynb` execution, cloud file browser, and silent automatic `/content/drive` mounting after one-time browser consent.
 - **Multi-Account CU Ledger, Local `0600` Secret Vault & Watchdog**: One-click `colab-cli` credential import and multi-account OAuth login, live Compute Unit balance and burn tracking, automatic `HF_TOKEN` / `WANDB_API_KEY` injection, keepalive pulses, 30-minute unattended idle auto-release, and HTTP / HTTPS / SOCKS5 proxy support.
 
+[1.1.7]: https://github.com/fengx1a0/Colab-Supervisor/compare/v1.1.6...v1.1.7
 [1.1.6]: https://github.com/fengx1a0/Colab-Supervisor/compare/v1.1.5...v1.1.6
 [1.1.5]: https://github.com/fengx1a0/Colab-Supervisor/compare/v1.1.4...v1.1.5
 [1.1.4]: https://github.com/fengx1a0/Colab-Supervisor/compare/v1.1.3...v1.1.4
