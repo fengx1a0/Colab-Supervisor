@@ -8,6 +8,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [1.2.1] - 2026-12-30
+
+### Fixed
+- **False `QUOTA_OR_ENTITLEMENT_DENIED (400)` When Clicking Mount Drive on a Fresh VM**: Fixed `mount()` and `completeDrive()` handling of Google Colab's `POST /tun/m/credentials-propagation/<endpoint>?dryrun=false`, which returns `HTTP 400 Bad Request` on brand-new VMs before browser consent (whereas `dryrun=true` returns `HTTP 200` with `unauthorized_redirect_uri`, and `dryrun=false` returns `HTTP 200` `{ success: true }` once approved). `mount()` now seamlessly falls back to `dryrun=true` to mint the consent URL when `dryrun=false` returns `400`, and `classifyColabError` scopes `QUOTA_OR_ENTITLEMENT_DENIED` strictly to `assign` requests.
+
+---
+
 ## [1.2.0] - 2026-12-25
 
 ### Added

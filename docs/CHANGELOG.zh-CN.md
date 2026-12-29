@@ -8,6 +8,13 @@
 
 ---
 
+## [1.2.1] - 2026-12-30
+
+### 问题修复 (Fixed)
+- **修复新开实例点击「挂载」Google Drive 时误报 `QUOTA_OR_ENTITLEMENT_DENIED (400)` 的问题**：Google Colab 的 `credentials-propagation` 接口在尚未完成浏览器授权的新实例上调用 `dryrun=false` 会直接返回 `HTTP 400 Bad Request`（仅 `dryrun=true` 返回 `HTTP 200` 与 `unauthorized_redirect_uri` 授权链接，而在浏览器点击允许后 `dryrun=false` 才返回 `HTTP 200` 提交凭据）。现已在 `mount()` 中自动回退调用 `dryrun=true` 获取授权链接、在 `completeDrive()` 中将未授权 `400` 转为明确的中文引导提示，并将 `QUOTA_OR_ENTITLEMENT_DENIED` 错误码严格限定于 `assign` 分配接口。
+
+---
+
 ## [1.2.0] - 2026-12-25
 
 ### 新增功能 (Added)
